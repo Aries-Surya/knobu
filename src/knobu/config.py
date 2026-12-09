@@ -73,7 +73,7 @@ def _value(v) -> str:
     if isinstance(v, (int, float)):
         return repr(v)
     if isinstance(v, str):
-        return json.dumps(v)  # JSON string escapes are valid TOML basic strings
+        return json.dumps(v, ensure_ascii=False)  # ensure_ascii=False avoids invalid TOML UTF-16 surrogates
     if isinstance(v, list):
         return "[" + ", ".join(_value(x) for x in v) + "]"
     raise TypeError(f"unsupported config value: {v!r}")
