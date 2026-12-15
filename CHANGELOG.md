@@ -5,6 +5,18 @@ All notable changes to Knobu will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0](https://github.com/Aries-Surya/knobu/compare/v0.6.0...v0.7.0) (2026-12-15)
+
+
+### Features
+
+* **roadmap:** add Milestone 15 for full Rust rewrite ([557c2ae](https://github.com/Aries-Surya/knobu/commit/557c2ae7230562bc0becf7027646bde1cbda7693))
+
+
+### Bug Fixes
+
+* **config:** ensure proper UTF-16 handling in JSON string conversion ([02e87e9](https://github.com/Aries-Surya/knobu/commit/02e87e944fce69ee00202a90efa03f14a9b3702c))
+
 ## [0.6.0](https://github.com/Aries-Surya/knobu/compare/v0.5.1...v0.6.0) (2026-11-27)
 
 
