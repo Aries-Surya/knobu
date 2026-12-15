@@ -254,3 +254,19 @@ Knobu is evolving into the definitive Linux desktop companion, bringing together
 - [X] **Notification Preferences**:
   - Global notification banner toggles and lock-screen visibility controls.
   - Per-application notification permission management (`org.gnome.desktop.notifications`).
+
+---
+
+## Milestone 15: Full Rust Rewrite 🦀 (Planned)
+
+*Rewrite the Knobu daemon, CLI, and GTK4/libadwaita UI in Rust for lower memory usage, single-binary distribution, and native `evdev`/`uinput`/D-Bus performance.*
+
+- [ ] **Core & Config**:
+  - `serde` + `toml` configuration management with full UTF-8/emoji support.
+  - Systemd user service, CLI (`clap`), and logging (`tracing`).
+- [ ] **Input & Daemon Modules**:
+  - Native `evdev` + `uinput` event loop for touchpad gestures, keyboard remapping, text snippets, quit protection, and key debounce.
+  - Wayland/X11 portal, D-Bus (`zbus`), audio, clipboard, and window management integrations.
+- [ ] **Desktop UI**:
+  - `gtk4-rs` + `libadwaita` settings app and system tray (`ksni`).
+
