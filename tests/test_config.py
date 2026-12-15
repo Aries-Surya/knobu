@@ -49,6 +49,13 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(restored, sample)
                 self.assertEqual(config.load(cfg_path), sample)
 
+    def test_non_bmp_unicode_round_trip(self):
+        data = {"snippets": {"items": [",rh -> Reached home 🏡", ",np -> No problem 👍🏻"]}}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "config.toml"
+            config.save(data, path)
+            self.assertEqual(config.load(path), data)
+
 
 if __name__ == "__main__":
     unittest.main()
