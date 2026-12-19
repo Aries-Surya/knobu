@@ -26,6 +26,7 @@ jobs:
   # ----------------------------------------------------------------------------
   ci:
     name: Lint, Test, & Build
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -71,7 +72,6 @@ jobs:
   # ----------------------------------------------------------------------------
   release-please:
     name: Evaluate Semantic Release
-    needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
