@@ -698,6 +698,114 @@ pub fn run() -> i32 {
                 }
             }
         }
+        Command::PastePlain => {
+            use std::io::Write;
+            use std::process::{Command as Proc, Stdio};
+            let raw = Proc::new("wl-paste")
+                .arg("--no-newline")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .or_else(|| {
+                    Proc::new("xclip")
+                        .args(["-o", "-selection", "clipboard"])
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                })
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+            let Some(text) = raw else {
+                eprintln!("No clipboard text found (requires wl-paste or xclip).");
+                return 1;
+            };
+            let plain = crate::modules::clipboard::transforms::strip_html(&text);
+            let mut copied = false;
+            for (bin, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..])] {
+                if let Ok(mut child) = Proc::new(bin)
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(plain.as_bytes());
+                    }
+                    if child.wait().map(|s| s.success()).unwrap_or(false) {
+                        copied = true;
+                        break;
+                    }
+                }
+            }
+            if copied {
+                println!("Copied plain text to clipboard.");
+                0
+            } else {
+                eprintln!("Failed to write plain text to clipboard (requires wl-copy or xclip).");
+                1
+            }
+        }
+        Command::AlwaysOnTop => {
+            let out = std::process::Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.knobu.WindowBridge",
+                    "--object-path",
+                    "/org/knobu/WindowBridge",
+                    "--method",
+                    "org.knobu.WindowBridge.ToggleAlwaysOnTop",
+                ])
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    println!("Toggled Always on Top.");
+                    0
+                }
+                _ => {
+                    eprintln!("GNOME Window Bridge D-Bus service (org.knobu.WindowBridge) is not active.");
+                    1
+                }
+            }
+        }
+        Command::Snap { zone } => {
+            let data = config::load(None);
+            let win_tbl = data.get("windows").and_then(|v| v.as_table());
+            let preset = win_tbl
+                .map(|t| config::get_str(t, "zone_preset", "2col"))
+                .unwrap_or("2col");
+            let gap = win_tbl.map(|t| config::get_i64(t, "zone_gap", 8) as i32).unwrap_or(8);
+            let zones = crate::modules::windows::compute_zones(preset, 1920, 1080, gap, 0, 0);
+            let Some(rect) = zones.get(zone) else {
+                eprintln!("Zone index {zone} out of range for preset '{preset}' (0..{}).", zones.len());
+                return 1;
+            };
+            let out = std::process::Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.knobu.WindowBridge",
+                    "--object-path",
+                    "/org/knobu/WindowBridge",
+                    "--method",
+                    "org.knobu.WindowBridge.MoveResizeActive",
+                    &rect.x.to_string(),
+                    &rect.y.to_string(),
+                    &rect.width.to_string(),
+                    &rect.height.to_string(),
+                ])
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    println!("Snapped active window to zone {zone} ({}x{} at {},{}).", rect.width, rect.height, rect.x, rect.y);
+                    0
+                }
+                _ => {
+                    eprintln!("GNOME Window Bridge D-Bus service (org.knobu.WindowBridge) is not active.");
+                    1
+                }
+            }
+        }
         cmd => {
             eprintln!("Subcommand {cmd:?} will be wired in upcoming rewrite phase.");
             1
