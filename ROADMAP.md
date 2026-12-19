@@ -257,16 +257,17 @@ Knobu is evolving into the definitive Linux desktop companion, bringing together
 
 ---
 
-## Milestone 15: Full Rust Rewrite 🦀 (Planned)
+## Milestone 15: Full Rust Rewrite 🦀 (In Progress — Phased Migration)
 
 *Rewrite the Knobu daemon, CLI, and GTK4/libadwaita UI in Rust for lower memory usage, single-binary distribution, and native `evdev`/`uinput`/D-Bus performance.*
 
-- [ ] **Core & Config**:
-  - `serde` + `toml` configuration management with full UTF-8/emoji support.
-  - Systemd user service, CLI (`clap`), and logging (`tracing`).
-- [ ] **Input & Daemon Modules**:
-  - Native `evdev` + `uinput` event loop for touchpad gestures, keyboard remapping, text snippets, quit protection, and key debounce.
-  - Wayland/X11 portal, D-Bus (`zbus`), audio, clipboard, and window management integrations.
-- [ ] **Desktop UI**:
-  - `gtk4-rs` + `libadwaita` settings app and system tray (`ksni`).
+- [X] **Core & Config**:
+  - `serde` + `toml` configuration management with atomic writes, JSON backup/restore, and full UTF-8/emoji round-trip (`src/config.rs`).
+  - Systemd user service (`src/service.rs`), CLI (`clap` in `src/cli.rs`), signal-aware daemon (`src/daemon.rs`), and structured logging (`tracing`).
+- [~] **Input & Daemon Modules**:
+  - Core logic ported & tested in Rust (39 passing unit tests): `awake` (wired to daemon), `clipboard` (SQLite via bundled `rusqlite`, URL cleaner, Advanced Paste transforms), `commandbar` (safe math evaluator + unit converter), `notifications` (SQLite history store), `cloud_backup` (`0600` sync config + bundle builder), `touchpad` (`GestureRecognizer` state machine), `powertools` (`devops`, `aws_cli`, `ports`, `cron`, `envvars`, `hosts`, `locksmith`, `network`, `cleaner`, `media`, `theme`, `workspaces`), `sysmon`, `sound` (`wpctl`), `windows` (`zones`), `keyboard` (snippets + quit guard), `automation`, and hardware `Debouncer`.
+  - Remaining: live `evdev`/`uinput` grab loops, `zbus` D-Bus monitors, full `commandbar` app/emoji/window providers, TLS HTTP client for Gist push/pull & SSL cert inspection, `system_prefs`, and removing `src/knobu/*.py`.
+- [~] **Desktop UI**:
+  - `gtk4-rs` + `libadwaita` (`v1_5`) native app (`src/ui.rs`) with 8 wired windows: Settings (`Dashboard`, `Modules`, `System Monitor`, `DevOps & Ports`, `About`), **Command Bar**, **Clipboard History**, **Notification Center**, **FancyZones**, **Shortcut Guide**, **Cleaning Mode**, and **Quick Accent** — zero warnings.
+  - Remaining: `ksni` system tray, pixel overlays (Screen Ruler, Color Picker, Text Extractor, ZoomIt), live `evdev`/`uinput`/`zbus` loops, and retiring `src/knobu/*.py` once full parity is verified.
 

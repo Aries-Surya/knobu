@@ -1,0 +1,27 @@
+//! Registry of Knobu background modules.
+
+pub mod automation;
+pub mod awake;
+pub mod clipboard;
+pub mod cloud_backup;
+pub mod commandbar;
+pub mod keyboard;
+pub mod notifications;
+pub mod powertools;
+pub mod sound;
+pub mod sysmon;
+pub mod system_prefs;
+pub mod touchpad;
+pub mod windows;
+
+use toml::Table;
+
+use crate::daemon::{KnobuModule, ModuleFactory};
+
+fn build_awake(settings: &Table) -> Option<Box<dyn KnobuModule>> {
+    Some(Box::new(awake::AwakeModule::from_settings(settings)))
+}
+
+pub fn daemon_factories() -> Vec<(&'static str, Table, ModuleFactory)> {
+    vec![("awake", awake::defaults(), build_awake)]
+}

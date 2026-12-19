@@ -16,5 +16,9 @@ debian/*.debhelper.log
 debian/*.debhelper
 .pybuild/
 /brag-output
+target/
 # Launch video and promo drafts
 brag-output/
+
+# AI-Tools
+graphify-out/
