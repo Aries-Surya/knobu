@@ -1,4 +1,4 @@
-//! Clipboard history, transforms, URL cleaner, SQLite persistence, and daemon monitor (Milestone 3 & 12).
+//! Clipboard history, transforms, URL cleaner, SQLite persistence, and passive capture (Milestone 3 & 12).
 
 pub mod storage;
 pub mod transforms;
@@ -13,7 +13,7 @@ use toml::{Table, Value as TomlValue};
 use crate::config;
 use crate::daemon::KnobuModule;
 use storage::{
-    clean_url, content_hash, get_clipboard_image, get_clipboard_text, get_clipboard_types,
+    clean_url, get_clipboard_image, get_clipboard_text, get_clipboard_types,
     is_sensitive_clipboard, set_clipboard_text, ClipboardStorage,
 };
 
@@ -34,25 +34,58 @@ pub fn defaults() -> Table {
     t
 }
 
-pub struct ClipboardModule {
-    clean_urls: bool,
-    strip_whitespace: bool,
-    ignore_passwords: bool,
-    store_text: bool,
-    store_images: bool,
-    max_items: usize,
+/// Passively capture current clipboard contents (called after Ctrl+C / Ctrl+X or on popup open).
+/// Never runs in a background polling loop, avoiding Wayland ghost-window focus flashes from `wl-paste`.
+pub fn capture_current_clipboard() {
+    let data = config::load(None);
+    let tbl = data.get("clipboard").and_then(|v| v.as_table());
+    let enabled = tbl.map(|t| config::get_bool(t, "enabled", true) && !config::get_bool(t, "bypass", false)).unwrap_or(true);
+    if !enabled {
+        return;
+    }
+    let clean_urls = tbl.map(|t| config::get_bool(t, "clean_urls", true)).unwrap_or(true);
+    let strip_whitespace = tbl.map(|t| config::get_bool(t, "strip_whitespace", true)).unwrap_or(true);
+    let ignore_passwords = tbl.map(|t| config::get_bool(t, "ignore_passwords", true)).unwrap_or(true);
+    let store_text = tbl.map(|t| config::get_bool(t, "store_text", true)).unwrap_or(true);
+    let store_images = tbl.map(|t| config::get_bool(t, "store_images", true)).unwrap_or(true);
+    let max_items = tbl.map(|t| config::get_i64(t, "max_items", 50).clamp(1, 500) as usize).unwrap_or(50);
+
+    let Ok(db) = ClipboardStorage::open(None) else {
+        return;
+    };
+    let types = get_clipboard_types();
+    if ignore_passwords && is_sensitive_clipboard(&types) {
+        return;
+    }
+    if store_images && types.iter().any(|t| t == "image/png") {
+        if let Some(bytes) = get_clipboard_image() {
+            let _ = db.add_image_clip(&bytes, max_items);
+            return;
+        }
+    }
+    if store_text {
+        if let Some(raw) = get_clipboard_text() {
+            let mut text = if strip_whitespace { raw.trim().to_string() } else { raw };
+            if text.is_empty() {
+                return;
+            }
+            if clean_urls && (text.starts_with("http://") || text.starts_with("https://")) {
+                let cleaned = clean_url(&text);
+                if cleaned != text {
+                    set_clipboard_text(&cleaned);
+                    text = cleaned;
+                }
+            }
+            let _ = db.add_clip(&text, "text", max_items);
+        }
+    }
 }
 
+pub struct ClipboardModule;
+
 impl ClipboardModule {
-    pub fn from_settings(settings: &Table) -> Self {
-        Self {
-            clean_urls: config::get_bool(settings, "clean_urls", true),
-            strip_whitespace: config::get_bool(settings, "strip_whitespace", true),
-            ignore_passwords: config::get_bool(settings, "ignore_passwords", true),
-            store_text: config::get_bool(settings, "store_text", true),
-            store_images: config::get_bool(settings, "store_images", true),
-            max_items: config::get_i64(settings, "max_items", 50).clamp(1, 500) as usize,
-        }
+    pub fn from_settings(_settings: &Table) -> Self {
+        Self
     }
 }
 
@@ -62,68 +95,9 @@ impl KnobuModule for ClipboardModule {
     }
 
     fn run(&self, stop: Arc<AtomicBool>) {
-        let Ok(db) = ClipboardStorage::open(None) else {
-            tracing::error!(module = "clipboard", "failed to open clipboard SQLite database");
-            return;
-        };
-
-        // Seed last-seen hash so daemon startup doesn't re-record whatever was already copied.
-        let mut last_hash: u64 = get_clipboard_text()
-            .map(|t| content_hash(t.as_bytes()))
-            .unwrap_or(0);
-
+        // Passive mode: `HotkeysModule` invokes `capture_current_clipboard()` on Ctrl+C / Ctrl+X.
         while !stop.load(Ordering::SeqCst) {
-            for _ in 0..3 {
-                if stop.load(Ordering::SeqCst) {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(200));
-            }
-
-            let types = get_clipboard_types();
-            if self.ignore_passwords && is_sensitive_clipboard(&types) {
-                continue;
-            }
-
-            let has_image = types.iter().any(|t| t == "image/png");
-            if self.store_images && has_image {
-                if let Some(bytes) = get_clipboard_image() {
-                    let h = content_hash(&bytes);
-                    if h != last_hash {
-                        last_hash = h;
-                        let _ = db.add_image_clip(&bytes, self.max_items);
-                    }
-                    continue;
-                }
-            }
-
-            if self.store_text {
-                if let Some(raw) = get_clipboard_text() {
-                    let mut text = if self.strip_whitespace {
-                        raw.trim().to_string()
-                    } else {
-                        raw
-                    };
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let h = content_hash(text.as_bytes());
-                    if h == last_hash {
-                        continue;
-                    }
-                    if self.clean_urls
-                        && (text.starts_with("http://") || text.starts_with("https://"))
-                    {
-                        let cleaned = clean_url(&text);
-                        if cleaned != text {
-                            set_clipboard_text(&cleaned);
-                            text = cleaned;
-                        }
-                    }
-                    last_hash = content_hash(text.as_bytes());
-                    let _ = db.add_clip(&text, "text", self.max_items);
-                }
-            }
+            thread::sleep(Duration::from_millis(500));
         }
     }
 }

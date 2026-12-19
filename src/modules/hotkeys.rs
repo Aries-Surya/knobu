@@ -321,6 +321,12 @@ impl KnobuModule for HotkeysModule {
                                     }
                                 }
                             }
+                            if ctrl && !alt && !shift && !super_key && matches!(code, KeyCode::KEY_C | KeyCode::KEY_X) {
+                                thread::spawn(|| {
+                                    thread::sleep(Duration::from_millis(90));
+                                    crate::modules::clipboard::capture_current_clipboard();
+                                });
+                            }
                         }
                     }
                     if grabbed[i] && !swallow {
