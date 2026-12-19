@@ -1,6 +1,6 @@
 [package]
 name = "knobu"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "PowerToys-style utilities for Ubuntu and its flavours"
 license = "GPL-3.0-or-later"
