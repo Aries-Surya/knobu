@@ -1,6 +1,13 @@
-//! Native GTK4 + Libadwaita UI for Knobu (Settings, Command Bar, Clipboard, Notifications,
-//! FancyZones, Shortcut Guide, Cleaning Mode, and Quick Accent).
+//! Native GTK4 + Libadwaita UI matching Knobu's original theme, sidebar, Dashboard, and pages.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+
+use gtk4::gdk;
+use gtk4::gio;
+use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -8,68 +15,330 @@ use toml::Value as TomlValue;
 
 use crate::{config, service, APP_ID, VERSION};
 
-const MODULES: &[(&str, &str, &str)] = &[
-    ("touchpad", "Touchpad Gestures", "Multi-finger volume drag, swipe, and tap"),
-    ("keyboard", "Keyboard Manager", "Remapping, text snippets, and quit protection"),
-    ("mouse", "Mouse Utilities", "Debounce, independent scrolling, Find My Mouse"),
-    ("awake", "Awake", "Prevent sleep and screen blanking"),
-    ("clipboard", "Clipboard History", "SQLite history, URL cleaner, and plain paste"),
-    ("commandbar", "Command Bar", "Quick launcher, math, units, and emoji"),
-    ("notifications", "Notifications", "History store and DND controls"),
-    ("sound", "Sound Suite", "Per-app PipeWire mixer, mic mute, sink switcher"),
-    ("windows", "Window Management", "FancyZones layouts and Always on Top"),
-    ("sysmon", "System Monitor", "CPU, RAM, thermal, network, and battery alerts"),
-    ("automation", "Automations", "Rule-based triggers, conditions, and actions"),
-    ("powertools", "PowerTools", "DevOps diagnostics, ports, cron, hosts, cleaner"),
+const CSS: &str = r#"
+.tile {
+  color: @window_fg_color;
+  background-color: alpha(@window_fg_color, 0.08);
+  border-radius: 9px;
+  min-width: 28px;
+  min-height: 28px;
+}
+.tile.small { min-width: 26px; min-height: 26px; border-radius: 7px; }
+.tile.medium { min-width: 40px; min-height: 40px; border-radius: 11px; }
+.tile.large { min-width: 60px; min-height: 60px; border-radius: 16px; }
+row:selected .tile { background-color: @accent_bg_color; color: @accent_fg_color; }
+
+.hero { padding: 6px 2px 18px 2px; }
+.hero-subtitle { font-size: 1.05em; }
+
+.module-card {
+  padding: 18px;
+  border-radius: 16px;
+  transition: box-shadow 150ms ease;
+}
+flowbox.module-grid > flowboxchild,
+flowbox.module-grid > flowboxchild:hover,
+flowbox.module-grid > flowboxchild:active,
+flowbox.module-grid > flowboxchild:selected,
+flowbox.module-grid > flowboxchild:focus,
+flowbox.module-grid > flowboxchild:focus-visible {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  outline: none;
+}
+flowbox.module-grid > flowboxchild:hover .module-card {
+  box-shadow: inset 0 0 0 1px alpha(@window_fg_color, 0.15);
+}
+flowbox.module-grid > flowboxchild:focus-visible .module-card {
+  box-shadow: inset 0 0 0 2px @accent_color;
+}
+.module-card .summary { font-size: 0.9em; }
+
+.keycap {
+  font-family: monospace;
+  font-weight: 700;
+  font-size: 0.85em;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background-color: alpha(@window_fg_color, 0.08);
+  box-shadow: inset 0 -2px alpha(@window_fg_color, 0.14);
+}
+
+.pill {
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-weight: 700;
+  font-size: 0.9em;
+}
+.pill.running { background-color: alpha(@success_color, 0.15); color: @success_color; }
+.pill.stopped { background-color: alpha(@window_fg_color, 0.08); }
+
+.dot {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 999px;
+  background-color: alpha(@window_fg_color, 0.2);
+}
+.dot.on { background-color: @success_color; }
+
+.sidebar-heading {
+  font-size: 0.8em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin: 14px 18px 4px 18px;
+}
+.sidebar-footer { padding: 10px 18px 14px 18px; font-size: 0.9em; }
+"#;
+
+#[derive(Clone, Copy)]
+struct ModuleMeta {
+    id: &'static str,
+    name: &'static str,
+    icon: &'static str,
+    description: &'static str,
+    summary: &'static str,
+    hotkey: &'static str,
+    default_enabled: bool,
+}
+
+const MODULES: &[ModuleMeta] = &[
+    ModuleMeta { id: "touchpad", name: "Touchpad", icon: "knobu-touchpad-symbolic", description: "3 and 4-finger gestures for volume, media, and multitasking.", summary: "3 and 4-finger swipes · volume, media and multitasking", hotkey: "", default_enabled: true },
+    ModuleMeta { id: "keyboard", name: "Keyboard", icon: "knobu-keyboard-symbolic", description: "Remap keys, expand text snippets, and guard against accidental quit.", summary: "Remaps, snippets and protection", hotkey: "", default_enabled: true },
+    ModuleMeta { id: "mouse", name: "Mouse", icon: "input-mouse-symbolic", description: "Smooth scrolling, independent wheel inversion, and debounce filter.", summary: "Smooth scrolling and debounce filter", hotkey: "", default_enabled: true },
+    ModuleMeta { id: "awake", name: "Awake", icon: "knobu-awake-symbolic", description: "Keep your computer awake without changing power settings.", summary: "Off", hotkey: "", default_enabled: false },
+    ModuleMeta { id: "clipboard", name: "Clipboard History", icon: "edit-paste-symbolic", description: "Searchable SQLite history, plain paste, and URL tracking cleaner.", summary: "", hotkey: "Super+V", default_enabled: true },
+    ModuleMeta { id: "commandbar", name: "Command Bar", icon: "system-search-symbolic", description: "Fast omnibar launcher, calculator, units, and emoji picker.", summary: "", hotkey: "Alt+Space", default_enabled: true },
+    ModuleMeta { id: "notifications", name: "Notifications", icon: "preferences-system-notifications-symbolic", description: "Top tray IP and AWS status plus Mac-style notification center.", summary: "Top tray IP and AWS status · Mac-style notifications", hotkey: "", default_enabled: true },
+    ModuleMeta { id: "sound", name: "Sound Suite", icon: "audio-volume-high-symbolic", description: "Per-app PipeWire mixer, global mic mute, and output switcher.", summary: "Per-app mixer · mic mute · output switch", hotkey: "Super+Shift+A", default_enabled: true },
+    ModuleMeta { id: "windows", name: "Window Management", icon: "view-grid-symbolic", description: "FancyZones layouts, zone snapping, and Always on Top.", summary: "FancyZones · Always on Top", hotkey: "Super+Alt+T", default_enabled: true },
+    ModuleMeta { id: "sysmon", name: "System Monitor", icon: "utilities-system-monitor-symbolic", description: "Real-time CPU, RAM, thermal, network metrics, and health alerts.", summary: "CPU, RAM, thermal & battery alerts", hotkey: "", default_enabled: true },
+    ModuleMeta { id: "automation", name: "Automations", icon: "media-playlist-repeat-symbolic", description: "Rule-based triggers, conditions, and actions (Shortcuts style).", summary: "When X happens → Do Y", hotkey: "", default_enabled: true },
+    ModuleMeta { id: "powertools", name: "PowerTools", icon: "preferences-other-symbolic", description: "Quick maintenance utilities, media tools, and workspaces.", summary: "Media, cleaner, cron & workspaces", hotkey: "", default_enabled: true },
+    ModuleMeta { id: "colorpicker", name: "Color Picker", icon: "knobu-colorpicker-symbolic", description: "Pick a colour anywhere on screen and copy HEX, RGB, or HSL.", summary: "", hotkey: "Super+Shift+C", default_enabled: true },
+    ModuleMeta { id: "textextractor", name: "Text Extractor", icon: "knobu-textextractor-symbolic", description: "Select a screen area and copy its text using OCR.", summary: "", hotkey: "Super+Shift+T", default_enabled: true },
 ];
+
+struct PageEntry {
+    id: &'static str,
+    title: &'static str,
+    icon: &'static str,
+    section: &'static str,
+}
+
+fn page_entries() -> Vec<PageEntry> {
+    let mut list = vec![
+        PageEntry { id: "dashboard", title: "Dashboard", icon: "knobu-dashboard-symbolic", section: "top" },
+        PageEntry { id: "devops", title: "DevOps on Cloud", icon: "network-server-symbolic", section: "tools" },
+        PageEntry { id: "systools", title: "System Tools", icon: "utilities-terminal-symbolic", section: "tools" },
+        PageEntry { id: "preferences", title: "Appearance & System", icon: "preferences-desktop-theme-symbolic", section: "tools" },
+    ];
+    for m in MODULES {
+        list.push(PageEntry { id: m.id, title: m.name, icon: m.icon, section: "modules" });
+    }
+    list.push(PageEntry { id: "general", title: "General", icon: "knobu-general-symbolic", section: "bottom" });
+    list
+}
+
+fn apply_style() {
+    let Some(display) = gdk::Display::default() else { return };
+    let theme = gtk4::IconTheme::for_display(&display);
+    for dir in ["data/icons/ui", "/usr/share/knobu/icons"] {
+        if Path::new(dir).is_dir() {
+            theme.add_search_path(dir);
+        }
+    }
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_data(CSS);
+    gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+fn tile(icon_name: &str, size: &str) -> gtk4::Image {
+    let px = match size {
+        "small" => 16,
+        "medium" => 22,
+        "large" => 32,
+        _ => 18,
+    };
+    gtk4::Image::builder()
+        .icon_name(icon_name)
+        .pixel_size(px)
+        .valign(gtk4::Align::Center)
+        .halign(gtk4::Align::Center)
+        .css_classes(["tile", size])
+        .build()
+}
+
+fn keycaps(hotkey: &str) -> gtk4::Box {
+    let bx = gtk4::Box::builder().spacing(4).halign(gtk4::Align::Start).build();
+    for part in hotkey.split('+') {
+        bx.append(&gtk4::Label::builder().label(part.trim()).css_classes(["keycap"]).build());
+    }
+    bx
+}
+
+fn is_mod_enabled(id: &str, default_val: bool) -> bool {
+    config::load(None)
+        .get(id)
+        .and_then(|v| v.as_table())
+        .map(|t| config::get_bool(t, "enabled", default_val))
+        .unwrap_or(default_val)
+}
+
+fn set_mod_enabled(id: &str, enabled: bool) {
+    let mut cfg = config::load(None);
+    config::ensure_table(&mut cfg, id).insert("enabled".into(), TomlValue::Boolean(enabled));
+    let _ = config::save(&cfg, None);
+    service::reload();
+}
 
 pub fn run() -> i32 {
     let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(|app| build_window(app).present());
+    app.connect_startup(|_| apply_style());
+    app.connect_activate(|app| build_main_window(app).present());
     app.run_with_args::<&str>(&[]).into()
 }
 
-fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
-    let stack = gtk4::Stack::builder()
-        .transition_type(gtk4::StackTransitionType::Crossfade)
-        .build();
-    stack.add_titled(&build_dashboard_page(), Some("dashboard"), "Dashboard");
-    stack.add_titled(&build_modules_page(), Some("modules"), "Modules");
-    stack.add_titled(&build_sysmon_page(), Some("sysmon"), "System Monitor");
-    stack.add_titled(&build_devops_page(), Some("devops"), "DevOps & Ports");
-
-    let switcher = gtk4::StackSidebar::builder().stack(&stack).build();
-    let sidebar_toolbar = adw::ToolbarView::new();
-    sidebar_toolbar.add_top_bar(&adw::HeaderBar::new());
-    sidebar_toolbar.set_content(Some(&switcher));
-
-    let content_toolbar = adw::ToolbarView::new();
-    let content_header = adw::HeaderBar::new();
-    let about_btn = gtk4::Button::builder()
-        .icon_name("help-about-symbolic")
-        .tooltip_text("About Knobu")
-        .build();
-    content_header.pack_end(&about_btn);
-    content_toolbar.add_top_bar(&content_header);
-    content_toolbar.set_content(Some(&stack));
-
+fn build_main_window(app: &adw::Application) -> adw::ApplicationWindow {
+    let entries = page_entries();
     let split = adw::NavigationSplitView::builder()
-        .min_sidebar_width(220.0)
-        .max_sidebar_width(260.0)
-        .sidebar(&adw::NavigationPage::new(&sidebar_toolbar, "Knobu"))
-        .content(&adw::NavigationPage::new(&content_toolbar, "Settings"))
+        .min_sidebar_width(240.0)
+        .max_sidebar_width(280.0)
         .build();
+
+    let dots: Rc<RefCell<HashMap<String, gtk4::Box>>> = Rc::new(RefCell::new(HashMap::new()));
+    let rows: Rc<RefCell<HashMap<String, (gtk4::ListBox, gtk4::ListBoxRow)>>> = Rc::new(RefCell::new(HashMap::new()));
+    let lists: Rc<RefCell<Vec<gtk4::ListBox>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let footer_dot = gtk4::Box::builder().css_classes(["dot"]).valign(gtk4::Align::Center).build();
+    let footer_label = gtk4::Label::builder().xalign(0.0).css_classes(["dim-label"]).build();
+    let refresh_footer = {
+        let fd = footer_dot.clone();
+        let fl = footer_label.clone();
+        move || {
+            let running = service::is_active();
+            fl.set_label(if running { "Service running" } else { "Service stopped" });
+            fd.set_css_classes(if running { &["dot", "on"] } else { &["dot"] });
+        }
+    };
+    refresh_footer();
+
+    let navigate: Rc<RefCell<Option<Box<dyn Fn(&str)>>>> = Rc::new(RefCell::new(None));
+    let build_section = |section: &str, with_dots: bool| -> gtk4::ListBox {
+        let lb = gtk4::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+        for e in entries.iter().filter(|x| x.section == section) {
+            let bx = gtk4::Box::builder().spacing(12).margin_top(3).margin_bottom(3).build();
+            bx.append(&tile(e.icon, "small"));
+            bx.append(&gtk4::Label::builder().label(e.title).xalign(0.0).hexpand(true).build());
+            if with_dots {
+                let on = MODULES
+                    .iter()
+                    .find(|m| m.id == e.id)
+                    .map(|m| is_mod_enabled(m.id, m.default_enabled))
+                    .unwrap_or(true);
+                let dot = gtk4::Box::builder()
+                    .css_classes(if on { vec!["dot", "on"] } else { vec!["dot"] })
+                    .valign(gtk4::Align::Center)
+                    .tooltip_text(if on { "On" } else { "Off" })
+                    .build();
+                dots.borrow_mut().insert(e.id.to_string(), dot.clone());
+                bx.append(&dot);
+            }
+            let row = gtk4::ListBoxRow::builder().child(&bx).build();
+            row.set_widget_name(e.id);
+            rows.borrow_mut().insert(e.id.to_string(), (lb.clone(), row.clone()));
+            lb.append(&row);
+        }
+        let lists_c = lists.clone();
+        let split_c = split.clone();
+        let dots_c = dots.clone();
+        let nav_c = navigate.clone();
+        let fd_c = footer_dot.clone();
+        let fl_c = footer_label.clone();
+        lb.connect_row_selected(move |this_lb, opt_row| {
+            let Some(row) = opt_row else { return };
+            for other in lists_c.borrow().iter() {
+                if other != this_lb {
+                    other.unselect_all();
+                }
+            }
+            let page_id = row.widget_name().to_string();
+            let title = page_entries()
+                .into_iter()
+                .find(|p| p.id == page_id)
+                .map(|p| p.title)
+                .unwrap_or("Knobu");
+            let content = build_page(&page_id, dots_c.clone(), nav_c.clone());
+            let view = adw::ToolbarView::new();
+            let hb = adw::HeaderBar::builder().show_title(page_id != "dashboard").build();
+            view.add_top_bar(&hb);
+            view.set_content(Some(&content));
+            split_c.set_content(Some(&adw::NavigationPage::new(&view, title)));
+            split_c.set_show_content(true);
+            let running = service::is_active();
+            fl_c.set_label(if running { "Service running" } else { "Service stopped" });
+            fd_c.set_css_classes(if running { &["dot", "on"] } else { &["dot"] });
+        });
+        lists.borrow_mut().push(lb.clone());
+        lb
+    };
+
+    let rows_for_nav = rows.clone();
+    *navigate.borrow_mut() = Some(Box::new(move |page_id: &str| {
+        if let Some((lb, row)) = rows_for_nav.borrow().get(page_id) {
+            lb.select_row(Some(row));
+        }
+    }));
+
+    let body = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).build();
+    body.append(&build_section("top", false));
+    body.append(&gtk4::Label::builder().label("TOOLS & PREFERENCES").xalign(0.0).css_classes(["sidebar-heading", "dim-label"]).build());
+    body.append(&build_section("tools", false));
+    body.append(&gtk4::Label::builder().label("MODULES").xalign(0.0).css_classes(["sidebar-heading", "dim-label"]).build());
+    body.append(&build_section("modules", true));
+
+    let footer = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).build();
+    footer.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    footer.append(&build_section("bottom", false));
+    let status_bx = gtk4::Box::builder().spacing(8).css_classes(["sidebar-footer"]).build();
+    status_bx.append(&footer_dot);
+    status_bx.append(&footer_label);
+    footer.append(&status_bx);
+
+    let menu = gio::Menu::new();
+    menu.append(Some("About Knobu"), Some("app.about"));
+    menu.append(Some("Quit"), Some("app.quit"));
+    let sb_header = adw::HeaderBar::new();
+    sb_header.pack_end(
+        &gtk4::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .menu_model(&menu)
+            .tooltip_text("Main menu")
+            .build(),
+    );
+    let sb_view = adw::ToolbarView::new();
+    sb_view.add_top_bar(&sb_header);
+    sb_view.set_content(Some(
+        &gtk4::ScrolledWindow::builder()
+            .child(&body)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vexpand(true)
+            .build(),
+    ));
+    sb_view.add_bottom_bar(&footer);
+    split.set_sidebar(Some(&adw::NavigationPage::new(&sb_view, "Knobu")));
 
     let win = adw::ApplicationWindow::builder()
         .application(app)
         .title("Knobu")
-        .default_width(980)
-        .default_height(680)
+        .default_width(1040)
+        .default_height(720)
         .content(&split)
         .build();
 
+    let about_act = gio::SimpleAction::new("about", None);
     let win_weak = win.downgrade();
-    about_btn.connect_clicked(move |_| {
+    about_act.connect_activate(move |_, _| {
         if let Some(w) = win_weak.upgrade() {
             adw::AboutDialog::builder()
                 .application_name("Knobu")
@@ -77,170 +346,437 @@ fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
                 .version(VERSION)
                 .developer_name("Knobu contributors")
                 .website("https://github.com/Aries-Surya/knobu")
-                .comments("PowerToys-style utilities for Ubuntu and its flavours (Rust).")
+                .issue_url("https://github.com/Aries-Surya/knobu/issues")
+                .comments("PowerToys-style utilities for Ubuntu and its flavours.")
                 .license_type(gtk4::License::Gpl30)
                 .build()
                 .present(Some(&w));
         }
     });
+    app.add_action(&about_act);
+
+    let quit_act = gio::SimpleAction::new("quit", None);
+    let app_weak = app.downgrade();
+    quit_act.connect_activate(move |_, _| {
+        if let Some(a) = app_weak.upgrade() {
+            a.quit();
+        }
+    });
+    app.add_action(&quit_act);
+    app.set_accels_for_action("app.quit", &["<primary>q"]);
+
+    if let Some(nav) = navigate.borrow().as_ref() {
+        nav("dashboard");
+    }
+
+    glib::timeout_add_seconds_local(3, move || {
+        let running = service::is_active();
+        footer_label.set_label(if running { "Service running" } else { "Service stopped" });
+        footer_dot.set_css_classes(if running { &["dot", "on"] } else { &["dot"] });
+        glib::ControlFlow::Continue
+    });
+
     win
 }
 
-fn build_dashboard_page() -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::new();
-    let group = adw::PreferencesGroup::builder()
-        .title("Service")
-        .description("Background daemon status and Master Bypass control")
+fn build_page(
+    page_id: &str,
+    dots: Rc<RefCell<HashMap<String, gtk4::Box>>>,
+    navigate: Rc<RefCell<Option<Box<dyn Fn(&str)>>>>,
+) -> gtk4::Widget {
+    match page_id {
+        "dashboard" => build_dashboard(dots, navigate).upcast(),
+        "devops" => build_devops_page().upcast(),
+        "systools" => build_systools_page().upcast(),
+        "preferences" => build_preferences_page().upcast(),
+        "general" => build_general_page().upcast(),
+        id => build_module_page(id, dots).upcast(),
+    }
+}
+
+fn build_dashboard(
+    dots: Rc<RefCell<HashMap<String, gtk4::Box>>>,
+    navigate: Rc<RefCell<Option<Box<dyn Fn(&str)>>>>,
+) -> gtk4::ScrolledWindow {
+    let content = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(24)
+        .margin_bottom(32)
+        .margin_start(12)
+        .margin_end(12)
         .build();
 
-    let active = service::is_active();
-    let svc_row = adw::SwitchRow::builder()
-        .title("Background Service")
-        .subtitle(if active { "Running" } else { "Stopped" })
-        .active(active)
+    // Hero header
+    let hero = gtk4::Box::builder().spacing(20).css_classes(["hero"]).build();
+    let app_img = gtk4::Image::builder().icon_name(APP_ID).pixel_size(72).build();
+    hero.append(&app_img);
+    let hero_text = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(6)
+        .valign(gtk4::Align::Center)
+        .hexpand(true)
         .build();
-    svc_row.connect_active_notify(|row| {
-        if row.is_active() {
+    hero_text.append(&gtk4::Label::builder().label("Knobu").xalign(0.0).css_classes(["title-1"]).build());
+    hero_text.append(
+        &gtk4::Label::builder()
+            .label("Power tools for your Ubuntu desktop.")
+            .xalign(0.0)
+            .css_classes(["dim-label", "hero-subtitle"])
+            .build(),
+    );
+    hero.append(&hero_text);
+
+    // Service status pill + Start/Stop button
+    let status_box = gtk4::Box::builder().spacing(10).valign(gtk4::Align::Center).build();
+    let pill = gtk4::Label::builder().css_classes(["pill"]).build();
+    let svc_btn = gtk4::Button::builder().valign(gtk4::Align::Center).css_classes(["pill"]).build();
+    let refresh_pill = {
+        let p = pill.clone();
+        let b = svc_btn.clone();
+        move || {
+            let running = service::is_active();
+            p.set_label(if running { "● Running" } else { "● Stopped" });
+            p.set_css_classes(if running { &["pill", "running"] } else { &["pill", "stopped"] });
+            b.set_label(if running { "Stop" } else { "Start" });
+            b.set_css_classes(if running { &["pill"] } else { &["pill", "suggested-action"] });
+        }
+    };
+    refresh_pill();
+    let rp_click = refresh_pill.clone();
+    svc_btn.connect_clicked(move |_| {
+        if service::is_active() {
+            service::stop();
+        } else {
             service::set_autostart(true);
             service::start();
-            row.set_subtitle("Running");
-        } else {
-            service::stop();
-            row.set_subtitle("Stopped");
+        }
+        let rp = rp_click.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || rp());
+    });
+    status_box.append(&pill);
+    status_box.append(&svc_btn);
+    hero.append(&status_box);
+    content.append(&hero);
+
+    content.append(&gtk4::Label::builder().label("Modules").xalign(0.0).css_classes(["title-4"]).build());
+
+    let grid = gtk4::FlowBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(1)
+        .max_children_per_line(3)
+        .activate_on_single_click(true)
+        .column_spacing(12)
+        .row_spacing(12)
+        .css_classes(["module-grid"])
+        .build();
+
+    for m in MODULES {
+        let card = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(10)
+            .css_classes(["card", "module-card"])
+            .build();
+        card.set_widget_name(m.id);
+        let top = gtk4::Box::builder().spacing(12).build();
+        top.append(&tile(m.icon, "medium"));
+        top.append(&gtk4::Box::builder().hexpand(true).build());
+        let sw = gtk4::Switch::builder()
+            .valign(gtk4::Align::Center)
+            .active(is_mod_enabled(m.id, m.default_enabled))
+            .tooltip_text(format!("Turn {} on or off", m.name))
+            .build();
+        let mod_id = m.id.to_string();
+        let dots_c = dots.clone();
+        sw.connect_active_notify(move |s| {
+            let on = s.is_active();
+            set_mod_enabled(&mod_id, on);
+            if let Some(dot) = dots_c.borrow().get(&mod_id) {
+                dot.set_css_classes(if on { &["dot", "on"] } else { &["dot"] });
+                dot.set_tooltip_text(Some(if on { "On" } else { "Off" }));
+            }
+        });
+        top.append(&sw);
+        card.append(&top);
+        card.append(&gtk4::Label::builder().label(m.name).xalign(0.0).css_classes(["heading"]).build());
+        card.append(
+            &gtk4::Label::builder()
+                .label(m.description)
+                .xalign(0.0)
+                .wrap(true)
+                .lines(3)
+                .max_width_chars(26)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .css_classes(["dim-label"])
+                .vexpand(true)
+                .valign(gtk4::Align::Start)
+                .build(),
+        );
+        if !m.hotkey.is_empty() {
+            card.append(&keycaps(m.hotkey));
+        } else if !m.summary.is_empty() {
+            card.append(
+                &gtk4::Label::builder()
+                    .label(m.summary)
+                    .xalign(0.0)
+                    .css_classes(["dim-label", "summary"])
+                    .build(),
+            );
+        }
+        card.set_cursor_from_name(Some("pointer"));
+        grid.insert(&card, -1);
+    }
+
+    grid.connect_child_activated(move |_, child| {
+        if let Some(w) = child.child() {
+            let target = w.widget_name().to_string();
+            if let Some(nav) = navigate.borrow().as_ref() {
+                nav(&target);
+            }
         }
     });
-    group.add(&svc_row);
 
-    let data = config::load(None);
-    let bypass_on = data
-        .get("general")
+    content.append(&grid);
+    let clamp = adw::Clamp::builder()
+        .maximum_size(980)
+        .tightening_threshold(700)
+        .child(&content)
+        .build();
+    gtk4::ScrolledWindow::builder()
+        .child(&clamp)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .build()
+}
+
+fn build_module_page(id: &str, dots: Rc<RefCell<HashMap<String, gtk4::Box>>>) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    let Some(m) = MODULES.iter().find(|x| x.id == id) else {
+        return page;
+    };
+
+    let header_group = adw::PreferencesGroup::builder()
+        .title(m.name)
+        .description(m.description)
+        .build();
+
+    let enabled = is_mod_enabled(m.id, m.default_enabled);
+    let en_row = adw::SwitchRow::builder()
+        .title(format!("Enable {}", m.name))
+        .subtitle(if enabled { "Active" } else { "Disabled" })
+        .active(enabled)
+        .build();
+    let mod_id = m.id.to_string();
+    en_row.connect_active_notify(move |r| {
+        let on = r.is_active();
+        set_mod_enabled(&mod_id, on);
+        r.set_subtitle(if on { "Active" } else { "Disabled" });
+        if let Some(dot) = dots.borrow().get(&mod_id) {
+            dot.set_css_classes(if on { &["dot", "on"] } else { &["dot"] });
+        }
+    });
+    header_group.add(&en_row);
+
+    let cfg = config::load(None);
+    let bypassed = cfg
+        .get(m.id)
         .and_then(|v| v.as_table())
         .map(|t| config::get_bool(t, "bypass", false))
         .unwrap_or(false);
-    let bypass_row = adw::SwitchRow::builder()
-        .title("Master Bypass Mode")
-        .subtitle("Temporarily suspend hardware grabs and customizations")
-        .active(bypass_on)
+    let bp_row = adw::SwitchRow::builder()
+        .title("Bypass this module")
+        .subtitle("Temporarily pause without turning off its setting")
+        .active(bypassed)
         .build();
-    bypass_row.connect_active_notify(|row| {
-        let mut cfg = config::load(None);
-        config::ensure_table(&mut cfg, "general")
-            .insert("bypass".into(), TomlValue::Boolean(row.is_active()));
-        let _ = config::save(&cfg, None);
+    let bp_id = m.id.to_string();
+    bp_row.connect_active_notify(move |r| {
+        let mut c = config::load(None);
+        config::ensure_table(&mut c, &bp_id).insert("bypass".into(), TomlValue::Boolean(r.is_active()));
+        let _ = config::save(&c, None);
         service::reload();
     });
-    group.add(&bypass_row);
+    header_group.add(&bp_row);
+    page.add(&header_group);
 
-    page.add(&group);
-    page
-}
-
-fn build_modules_page() -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::new();
-    let group = adw::PreferencesGroup::builder()
-        .title("Modules")
-        .description("Enable or disable individual Knobu modules (saved to config.toml)")
-        .build();
-    let data = config::load(None);
-    for &(id, title, subtitle) in MODULES {
-        let enabled = data
-            .get(id)
-            .and_then(|v| v.as_table())
-            .map(|t| config::get_bool(t, "enabled", id != "awake"))
-            .unwrap_or(id != "awake");
-        let row = adw::SwitchRow::builder()
-            .title(title)
-            .subtitle(subtitle)
-            .active(enabled)
-            .build();
-        let mod_id = id.to_string();
-        row.connect_active_notify(move |r| {
-            let mut cfg = config::load(None);
-            config::ensure_table(&mut cfg, &mod_id)
-                .insert("enabled".into(), TomlValue::Boolean(r.is_active()));
-            let _ = config::save(&cfg, None);
-            service::reload();
-        });
-        group.add(&row);
+    // Module-specific live details & quick launchers
+    match id {
+        "sysmon" => {
+            let g = adw::PreferencesGroup::builder().title("Live Hardware Metrics").build();
+            let metrics = crate::modules::sysmon::collect_metrics(150);
+            for (t, v) in [
+                ("CPU", format!("{:.1}% ({} cores)", metrics.cpu_percent, metrics.per_core.len())),
+                ("Memory", format!("{:.2} / {:.2} GB ({:.1}%)", metrics.mem_used_gb, metrics.mem_total_gb, metrics.mem_percent)),
+                ("Thermal", format!("{:.1} °C", metrics.max_temp_c)),
+                ("Network", format!("↓ {:.1} KB/s  ↑ {:.1} KB/s", metrics.net_rx_kbps, metrics.net_tx_kbps)),
+                ("Power", format!("{}% ({})", metrics.battery_percent, if metrics.ac_online { "AC" } else { "Battery" })),
+            ] {
+                g.add(&adw::ActionRow::builder().title(t).subtitle(&v).build());
+            }
+            page.add(&g);
+        }
+        "sound" => {
+            let g = adw::PreferencesGroup::builder().title("Audio Devices & Streams").build();
+            let (sinks, _sources, streams) = crate::modules::sound::list_audio_state();
+            for s in sinks {
+                let mark = if s.is_default { " · Default" } else { "" };
+                g.add(&adw::ActionRow::builder().title(&s.name).subtitle(&format!("{}%{mark}", s.volume)).build());
+            }
+            for st in streams {
+                g.add(&adw::ActionRow::builder().title(&st.app_name).subtitle(&format!("Stream · {}%", st.volume)).build());
+            }
+            page.add(&g);
+        }
+        "windows" => {
+            let g = adw::PreferencesGroup::builder().title("FancyZones Presets").build();
+            for &(preset, label) in crate::modules::windows::ZONE_PRESETS {
+                let row = adw::ActionRow::builder().title(label).activatable(true).build();
+                let pid = preset.to_string();
+                row.connect_activated(move |_| {
+                    let mut c = config::load(None);
+                    config::ensure_table(&mut c, "windows").insert("zone_preset".into(), TomlValue::String(pid.clone()));
+                    let _ = config::save(&c, None);
+                    service::reload();
+                });
+                g.add(&row);
+            }
+            page.add(&g);
+        }
+        "clipboard" => {
+            let g = adw::PreferencesGroup::builder().title("Recent Clips").build();
+            if let Ok(clips) = crate::modules::clipboard::storage::ClipboardStorage::open(None).and_then(|d| d.list_clips("", 10)) {
+                for c in clips {
+                    g.add(&adw::ActionRow::builder().title(&c.preview).subtitle(&c.kind).build());
+                }
+            }
+            page.add(&g);
+        }
+        "notifications" => {
+            let g = adw::PreferencesGroup::builder().title("Recent Notifications").build();
+            if let Ok(items) = crate::modules::notifications::NotificationHistory::open(None).and_then(|h| h.list_recent(10)) {
+                for n in items {
+                    g.add(&adw::ActionRow::builder().title(&n.summary).subtitle(&format!("{} — {}", n.app_name, n.body)).build());
+                }
+            }
+            page.add(&g);
+        }
+        "automation" => {
+            let g = adw::PreferencesGroup::builder().title("Automation Rules").build();
+            let rules = crate::modules::automation::load_rules(None);
+            if rules.is_empty() {
+                g.add(&adw::ActionRow::builder().title("No automation rules configured").build());
+            } else {
+                for r in rules {
+                    g.add(&adw::ActionRow::builder().title(&r.name).subtitle(&format!("When {}={}", r.trigger_type, r.trigger_value)).build());
+                }
+            }
+            page.add(&g);
+        }
+        _ => {}
     }
-    page.add(&group);
-    page
-}
 
-fn build_sysmon_page() -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::new();
-    let group = adw::PreferencesGroup::builder()
-        .title("Hardware Metrics")
-        .description("Live snapshot read from /proc and /sys")
-        .build();
-    let m = crate::modules::sysmon::collect_metrics(150);
-    for (title, value) in [
-        ("CPU", format!("{:.1}% ({} cores)", m.cpu_percent, m.per_core.len())),
-        ("Memory", format!("{:.2} / {:.2} GB ({:.1}%)", m.mem_used_gb, m.mem_total_gb, m.mem_percent)),
-        ("Thermal", format!("{:.1} °C", m.max_temp_c)),
-        ("Network", format!("↓ {:.1} KB/s  ↑ {:.1} KB/s", m.net_rx_kbps, m.net_tx_kbps)),
-        ("Power", format!("{}% ({})", m.battery_percent, if m.ac_online { "AC" } else { "Battery" })),
-    ] {
-        group.add(&adw::ActionRow::builder().title(title).subtitle(&value).build());
-    }
-    page.add(&group);
     page
 }
 
 fn build_devops_page() -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
-    let ports_group = adw::PreferencesGroup::builder()
-        .title("Listening Ports")
-        .description("Active TCP/UDP ports discovered via ss")
-        .build();
-    let ports = crate::modules::powertools::ports::list_listening_ports();
-    if ports.is_empty() {
-        ports_group.add(&adw::ActionRow::builder().title("No listening ports found").build());
-    } else {
-        for p in ports.into_iter().take(20) {
-            let pid_s = p.pid.map(|n| format!("pid {n}")).unwrap_or_else(|| "system".into());
-            ports_group.add(
-                &adw::ActionRow::builder()
-                    .title(&format!("{} :{}", p.proto.to_uppercase(), p.port))
-                    .subtitle(&format!("{} — {} ({pid_s})", p.address, p.process))
-                    .build(),
-            );
-        }
-    }
-    page.add(&ports_group);
 
-    let aws_group = adw::PreferencesGroup::builder().title("AWS Profiles").build();
+    let net_g = adw::PreferencesGroup::builder().title("Network & IP").build();
+    let net = crate::modules::powertools::network::get_network_status();
+    net_g.add(&adw::ActionRow::builder().title(&net.connection_name).subtitle(&format!("Private IP: {}", net.private_ip)).build());
+    if net.vpn_active {
+        net_g.add(&adw::ActionRow::builder().title(&net.vpn_name).subtitle(&format!("VPN IP: {}", net.vpn_ip)).build());
+    }
+    page.add(&net_g);
+
+    let aws_g = adw::PreferencesGroup::builder().title("AWS CLI Profiles").build();
     let active_aws = crate::modules::powertools::aws_cli::get_active_aws_profile();
-    let profiles = crate::modules::powertools::aws_cli::load_aws_profiles(None);
-    if profiles.is_empty() {
-        aws_group.add(&adw::ActionRow::builder().title("No AWS profiles found in ~/.aws").build());
+    let profs = crate::modules::powertools::aws_cli::load_aws_profiles(None);
+    if profs.is_empty() {
+        aws_g.add(&adw::ActionRow::builder().title("No AWS profiles found in ~/.aws").build());
     } else {
-        for prof in profiles {
-            let sub = if prof.name == active_aws {
-                format!("Active · {}", prof.region)
-            } else {
-                prof.region.clone()
-            };
-            aws_group.add(&adw::ActionRow::builder().title(&prof.name).subtitle(&sub).build());
+        for p in profs {
+            let sub = if p.name == active_aws { format!("Active · {}", p.region) } else { p.region };
+            aws_g.add(&adw::ActionRow::builder().title(&p.name).subtitle(&sub).build());
         }
     }
-    page.add(&aws_group);
+    page.add(&aws_g);
+
+    let ports_g = adw::PreferencesGroup::builder().title("Listening Ports").build();
+    for p in crate::modules::powertools::ports::list_listening_ports().into_iter().take(20) {
+        let pid = p.pid.map(|n| format!("pid {n}")).unwrap_or_else(|| "system".into());
+        ports_g.add(&adw::ActionRow::builder().title(&format!("{} :{}", p.proto.to_uppercase(), p.port)).subtitle(&format!("{} — {} ({pid})", p.address, p.process)).build());
+    }
+    page.add(&ports_g);
+    page
+}
+
+fn build_systools_page() -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    let cron_g = adw::PreferencesGroup::builder().title("Scheduled Cron Jobs").build();
+    let (active, status) = crate::modules::powertools::cron::cron_service_status();
+    cron_g.add(&adw::ActionRow::builder().title("Cron Daemon").subtitle(&format!("{} ({status})", if active { "Running" } else { "Inactive" })).build());
+    for j in crate::modules::powertools::cron::list_cron_jobs() {
+        cron_g.add(&adw::ActionRow::builder().title(&j.schedule).subtitle(&j.command).build());
+    }
+    page.add(&cron_g);
+
+    let hosts_g = adw::PreferencesGroup::builder().title("/etc/hosts Entries").build();
+    let (entries, _) = crate::modules::powertools::hosts::load_hosts(None);
+    for e in entries.into_iter().take(15) {
+        hosts_g.add(&adw::ActionRow::builder().title(&e.hosts.join(" ")).subtitle(&e.ip).build());
+    }
+    page.add(&hosts_g);
+    page
+}
+
+fn build_preferences_page() -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    let theme_g = adw::PreferencesGroup::builder().title("Appearance").build();
+    let is_dark = crate::modules::powertools::theme::get_theme() == "dark";
+    let theme_row = adw::SwitchRow::builder().title("Dark Mode").subtitle("Switch desktop color scheme").active(is_dark).build();
+    theme_row.connect_active_notify(|r| {
+        let _ = crate::modules::powertools::theme::set_theme(if r.is_active() { "dark" } else { "light" });
+    });
+    theme_g.add(&theme_row);
+    page.add(&theme_g);
+
+    let startup_g = adw::PreferencesGroup::builder().title("Startup Applications").build();
+    for app in crate::modules::system_prefs::list_startup_apps(None, None).into_iter().take(20) {
+        startup_g.add(&adw::ActionRow::builder().title(&app.name).subtitle(&app.exec_cmd).build());
+    }
+    page.add(&startup_g);
+    page
+}
+
+fn build_general_page() -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    let g = adw::PreferencesGroup::builder().title("General").build();
+    let data = config::load(None);
+    let bypass = data.get("general").and_then(|v| v.as_table()).map(|t| config::get_bool(t, "bypass", false)).unwrap_or(false);
+    let bp_row = adw::SwitchRow::builder().title("Master Bypass Mode").subtitle("Suspend all hardware grabs and customizations").active(bypass).build();
+    bp_row.connect_active_notify(|r| {
+        let mut cfg = config::load(None);
+        config::ensure_table(&mut cfg, "general").insert("bypass".into(), TomlValue::Boolean(r.is_active()));
+        let _ = config::save(&cfg, None);
+        service::reload();
+    });
+    g.add(&bp_row);
+
+    let sync_cfg = crate::modules::cloud_backup::load_sync_config(None);
+    g.add(&adw::ActionRow::builder()
+        .title("GitHub Gist Cloud Backup")
+        .subtitle(&format!("User: {} · Gist: {}", if sync_cfg.github_user.is_empty() { "not set" } else { &sync_cfg.github_user }, if sync_cfg.gist_id.is_empty() { "none" } else { &sync_cfg.gist_id }))
+        .build());
+    page.add(&g);
     page
 }
 
 pub fn run_command_bar() -> i32 {
-    let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.CommandBar"))
-        .build();
+    let app = adw::Application::builder().application_id(&format!("{APP_ID}.CommandBar")).build();
+    app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
-        let entry = gtk4::SearchEntry::builder()
-            .placeholder_text("Math, units (100 C in F), or :emoji…")
-            .hexpand(true)
-            .build();
-        let list = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::Single)
-            .css_classes(["boxed-list"])
-            .build();
+        let entry = gtk4::SearchEntry::builder().placeholder_text("Math, units (100 C in F), or :emoji…").hexpand(true).build();
+        let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::Single).css_classes(["boxed-list"]).build();
         let list_c = list.clone();
         entry.connect_search_changed(move |e| {
             while let Some(child) = list_c.first_child() {
@@ -248,9 +784,7 @@ pub fn run_command_bar() -> i32 {
             }
             let q = e.text().to_string();
             let trimmed = q.trim();
-            if trimmed.is_empty() {
-                return;
-            }
+            if trimmed.is_empty() { return; }
             if trimmed.starts_with(':') {
                 for (name, glyph) in crate::modules::commandbar::search_emoji(trimmed).into_iter().take(10) {
                     list_c.append(&adw::ActionRow::builder().title(&format!("{glyph}  :{name}")).build());
@@ -258,39 +792,16 @@ pub fn run_command_bar() -> i32 {
                 return;
             }
             if let Ok(val) = crate::modules::commandbar::eval_math(trimmed) {
-                list_c.append(
-                    &adw::ActionRow::builder()
-                        .title(&format!("= {val}"))
-                        .subtitle("Calculator")
-                        .build(),
-                );
+                list_c.append(&adw::ActionRow::builder().title(&format!("= {val}")).subtitle("Calculator").build());
             }
             if let Some(conv) = crate::modules::commandbar::convert_units(trimmed) {
-                list_c.append(
-                    &adw::ActionRow::builder()
-                        .title(&conv)
-                        .subtitle("Unit Converter")
-                        .build(),
-                );
+                list_c.append(&adw::ActionRow::builder().title(&conv).subtitle("Unit Converter").build());
             }
         });
-        let vbox = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(16)
-            .margin_bottom(16)
-            .margin_start(16)
-            .margin_end(16)
-            .build();
+        let vbox = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(12).margin_top(16).margin_bottom(16).margin_start(16).margin_end(16).build();
         vbox.append(&entry);
         vbox.append(&gtk4::ScrolledWindow::builder().child(&list).vexpand(true).min_content_height(220).build());
-        let win = adw::ApplicationWindow::builder()
-            .application(app)
-            .title("Knobu Command Bar")
-            .default_width(560)
-            .default_height(340)
-            .content(&vbox)
-            .build();
+        let win = adw::ApplicationWindow::builder().application(app).title("Knobu Command Bar").default_width(560).default_height(340).content(&vbox).build();
         win.present();
         entry.grab_focus();
     });
@@ -298,34 +809,18 @@ pub fn run_command_bar() -> i32 {
 }
 
 pub fn run_clipboard() -> i32 {
-    let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.Clipboard"))
-        .build();
+    let app = adw::Application::builder().application_id(&format!("{APP_ID}.Clipboard")).build();
+    app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
-        let entry = gtk4::SearchEntry::builder()
-            .placeholder_text("Search clipboard history…")
-            .hexpand(true)
-            .build();
-        let list = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::Single)
-            .css_classes(["boxed-list"])
-            .build();
+        let entry = gtk4::SearchEntry::builder().placeholder_text("Search clipboard history…").hexpand(true).build();
+        let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::Single).css_classes(["boxed-list"]).build();
         let populate = |list: &gtk4::ListBox, query: &str| {
-            while let Some(child) = list.first_child() {
-                list.remove(&child);
-            }
-            match crate::modules::clipboard::storage::ClipboardStorage::open(None)
-                .and_then(|db| db.list_clips(query, 50))
-            {
+            while let Some(child) = list.first_child() { list.remove(&child); }
+            match crate::modules::clipboard::storage::ClipboardStorage::open(None).and_then(|db| db.list_clips(query, 50)) {
                 Ok(clips) if !clips.is_empty() => {
                     for c in clips {
                         let pin = if c.pinned { "📌 " } else { "" };
-                        list.append(
-                            &adw::ActionRow::builder()
-                                .title(&format!("{pin}{}", c.preview))
-                                .subtitle(&c.kind)
-                                .build(),
-                        );
+                        list.append(&adw::ActionRow::builder().title(&format!("{pin}{}", c.preview)).subtitle(&c.kind).build());
                     }
                 }
                 _ => list.append(&adw::ActionRow::builder().title("No clipboard items found").build()),
@@ -334,23 +829,10 @@ pub fn run_clipboard() -> i32 {
         populate(&list, "");
         let list_c = list.clone();
         entry.connect_search_changed(move |e| populate(&list_c, e.text().as_str()));
-        let vbox = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(16)
-            .margin_bottom(16)
-            .margin_start(16)
-            .margin_end(16)
-            .build();
+        let vbox = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(12).margin_top(16).margin_bottom(16).margin_start(16).margin_end(16).build();
         vbox.append(&entry);
         vbox.append(&gtk4::ScrolledWindow::builder().child(&list).vexpand(true).min_content_height(300).build());
-        let win = adw::ApplicationWindow::builder()
-            .application(app)
-            .title("Knobu Clipboard History")
-            .default_width(520)
-            .default_height(420)
-            .content(&vbox)
-            .build();
+        let win = adw::ApplicationWindow::builder().application(app).title("Knobu Clipboard History").default_width(520).default_height(420).content(&vbox).build();
         win.present();
         entry.grab_focus();
     });
@@ -358,30 +840,15 @@ pub fn run_clipboard() -> i32 {
 }
 
 pub fn run_notifications() -> i32 {
-    let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.Notifications"))
-        .build();
+    let app = adw::Application::builder().application_id(&format!("{APP_ID}.Notifications")).build();
+    app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
-        let list = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
+        let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::None).css_classes(["boxed-list"]).build();
         let populate = |list: &gtk4::ListBox| {
-            while let Some(child) = list.first_child() {
-                list.remove(&child);
-            }
-            match crate::modules::notifications::NotificationHistory::open(None)
-                .and_then(|h| h.list_recent(30))
-            {
+            while let Some(child) = list.first_child() { list.remove(&child); }
+            match crate::modules::notifications::NotificationHistory::open(None).and_then(|h| h.list_recent(30)) {
                 Ok(items) if !items.is_empty() => {
-                    for n in items {
-                        list.append(
-                            &adw::ActionRow::builder()
-                                .title(&n.summary)
-                                .subtitle(&format!("{} — {}", n.app_name, n.body))
-                                .build(),
-                        );
-                    }
+                    for n in items { list.append(&adw::ActionRow::builder().title(&n.summary).subtitle(&format!("{} — {}", n.app_name, n.body)).build()); }
                 }
                 _ => list.append(&adw::ActionRow::builder().title("No notifications").build()),
             }
@@ -390,57 +857,31 @@ pub fn run_notifications() -> i32 {
         let clear_btn = gtk4::Button::builder().label("Clear All").build();
         let list_c = list.clone();
         clear_btn.connect_clicked(move |_| {
-            if let Ok(h) = crate::modules::notifications::NotificationHistory::open(None) {
-                let _ = h.clear();
-            }
+            if let Ok(h) = crate::modules::notifications::NotificationHistory::open(None) { let _ = h.clear(); }
             populate(&list_c);
         });
         let header = adw::HeaderBar::new();
         header.pack_end(&clear_btn);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(
-            &gtk4::ScrolledWindow::builder()
-                .child(&list)
-                .margin_top(12)
-                .margin_bottom(12)
-                .margin_start(12)
-                .margin_end(12)
-                .build(),
-        ));
-        adw::ApplicationWindow::builder()
-            .application(app)
-            .title("Knobu Notifications")
-            .default_width(460)
-            .default_height(480)
-            .content(&toolbar)
-            .build()
-            .present();
+        toolbar.set_content(Some(&gtk4::ScrolledWindow::builder().child(&list).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build()));
+        adw::ApplicationWindow::builder().application(app).title("Knobu Notifications").default_width(460).default_height(480).content(&toolbar).build().present();
     });
     app.run_with_args::<&str>(&[]).into()
 }
 
 pub fn run_fancyzones() -> i32 {
-    let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.FancyZones"))
-        .build();
+    let app = adw::Application::builder().application_id(&format!("{APP_ID}.FancyZones")).build();
+    app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
-        let group = adw::PreferencesGroup::builder()
-            .title("FancyZones Layouts")
-            .description("Select a preset to save in config.toml")
-            .build();
+        let group = adw::PreferencesGroup::builder().title("FancyZones Layouts").description("Select a preset to save in config.toml").build();
         for &(preset, label) in crate::modules::windows::ZONE_PRESETS {
             let zones = crate::modules::windows::compute_zones(preset, 1920, 1080, 8, 0, 0);
-            let row = adw::ActionRow::builder()
-                .title(label)
-                .subtitle(&format!("{} zones (preview @ 1920×1080)", zones.len()))
-                .activatable(true)
-                .build();
-            let preset_id = preset.to_string();
+            let row = adw::ActionRow::builder().title(label).subtitle(&format!("{} zones (preview @ 1920×1080)", zones.len())).activatable(true).build();
+            let pid = preset.to_string();
             row.connect_activated(move |_| {
                 let mut cfg = config::load(None);
-                config::ensure_table(&mut cfg, "windows")
-                    .insert("zone_preset".into(), TomlValue::String(preset_id.clone()));
+                config::ensure_table(&mut cfg, "windows").insert("zone_preset".into(), TomlValue::String(pid.clone()));
                 let _ = config::save(&cfg, None);
                 service::reload();
             });
@@ -451,27 +892,16 @@ pub fn run_fancyzones() -> i32 {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
         toolbar.set_content(Some(&page));
-        adw::ApplicationWindow::builder()
-            .application(app)
-            .title("Knobu FancyZones")
-            .default_width(480)
-            .default_height(380)
-            .content(&toolbar)
-            .build()
-            .present();
+        adw::ApplicationWindow::builder().application(app).title("Knobu FancyZones").default_width(480).default_height(380).content(&toolbar).build().present();
     });
     app.run_with_args::<&str>(&[]).into()
 }
 
 pub fn run_shortcut_guide() -> i32 {
-    let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.ShortcutGuide"))
-        .build();
+    let app = adw::Application::builder().application_id(&format!("{APP_ID}.ShortcutGuide")).build();
+    app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
-        let group = adw::PreferencesGroup::builder()
-            .title("Knobu Shortcuts")
-            .description("Configured global hotkeys across Wayland & X11")
-            .build();
+        let group = adw::PreferencesGroup::builder().title("Knobu Shortcuts").build();
         for (keys, desc) in [
             ("Alt + Space", "Command Bar quick launcher"),
             ("Super + V", "Clipboard History"),
@@ -493,77 +923,34 @@ pub fn run_shortcut_guide() -> i32 {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
         toolbar.set_content(Some(&page));
-        adw::ApplicationWindow::builder()
-            .application(app)
-            .title("Knobu Shortcut Guide")
-            .default_width(500)
-            .default_height(560)
-            .content(&toolbar)
-            .build()
-            .present();
+        adw::ApplicationWindow::builder().application(app).title("Knobu Shortcut Guide").default_width(500).default_height(560).content(&toolbar).build().present();
     });
     app.run_with_args::<&str>(&[]).into()
 }
 
 pub fn run_cleaning_mode() -> i32 {
-    let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.CleaningMode"))
-        .build();
+    let app = adw::Application::builder().application_id(&format!("{APP_ID}.CleaningMode")).build();
+    app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
-        let label = gtk4::Label::builder()
-            .label("Cleaning Mode\n\nWipe your keyboard and screen safely.\nClick Exit when finished.")
-            .justify(gtk4::Justification::Center)
-            .css_classes(["title-2"])
-            .build();
-        let exit_btn = gtk4::Button::builder()
-            .label("Exit Cleaning Mode")
-            .halign(gtk4::Align::Center)
-            .css_classes(["suggested-action", "pill"])
-            .build();
-        let vbox = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(24)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Center)
-            .build();
+        let label = gtk4::Label::builder().label("Cleaning Mode\n\nWipe your keyboard and screen safely.\nClick Exit when finished.").justify(gtk4::Justification::Center).css_classes(["title-2"]).build();
+        let exit_btn = gtk4::Button::builder().label("Exit Cleaning Mode").halign(gtk4::Align::Center).css_classes(["suggested-action", "pill"]).build();
+        let vbox = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(24).halign(gtk4::Align::Center).valign(gtk4::Align::Center).build();
         vbox.append(&label);
         vbox.append(&exit_btn);
-        let win = adw::ApplicationWindow::builder()
-            .application(app)
-            .title("Knobu Cleaning Mode")
-            .fullscreened(true)
-            .content(&vbox)
-            .build();
+        let win = adw::ApplicationWindow::builder().application(app).title("Knobu Cleaning Mode").fullscreened(true).content(&vbox).build();
         let win_weak = win.downgrade();
-        exit_btn.connect_clicked(move |_| {
-            if let Some(w) = win_weak.upgrade() {
-                w.close();
-            }
-        });
+        exit_btn.connect_clicked(move |_| { if let Some(w) = win_weak.upgrade() { w.close(); } });
         win.present();
     });
     app.run_with_args::<&str>(&[]).into()
 }
 
 pub fn run_quick_accent() -> i32 {
-    let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.QuickAccent"))
-        .build();
+    let app = adw::Application::builder().application_id(&format!("{APP_ID}.QuickAccent")).build();
+    app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
-        let group = adw::PreferencesGroup::builder()
-            .title("Quick Accent")
-            .description("Reference & pick accented characters")
-            .build();
-        for (base, variants) in [
-            ("a", "à á â ä ã å ā"),
-            ("e", "è é ê ë ē"),
-            ("i", "ì í î ï ī"),
-            ("o", "ò ó ô ö õ ō"),
-            ("u", "ù ú û ü ū"),
-            ("c", "ç ć č"),
-            ("n", "ñ ń"),
-            ("s", "ß ś š"),
-        ] {
+        let group = adw::PreferencesGroup::builder().title("Quick Accent").build();
+        for (base, variants) in [("a", "à á â ä ã å ā"), ("e", "è é ê ë ē"), ("i", "ì í î ï ī"), ("o", "ò ó ô ö õ ō"), ("u", "ù ú û ü ū"), ("c", "ç ć č"), ("n", "ñ ń"), ("s", "ß ś š")] {
             group.add(&adw::ActionRow::builder().title(&base.to_uppercase()).subtitle(variants).build());
         }
         let page = adw::PreferencesPage::new();
@@ -571,62 +958,34 @@ pub fn run_quick_accent() -> i32 {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
         toolbar.set_content(Some(&page));
-        adw::ApplicationWindow::builder()
-            .application(app)
-            .title("Knobu Quick Accent")
-            .default_width(380)
-            .default_height(460)
-            .content(&toolbar)
-            .build()
-            .present();
+        adw::ApplicationWindow::builder().application(app).title("Knobu Quick Accent").default_width(380).default_height(460).content(&toolbar).build().present();
     });
     app.run_with_args::<&str>(&[]).into()
 }
 
 fn run_screenshot_overlay(app_id_suffix: &str, title: &str) -> i32 {
     let tmp = std::env::temp_dir().join(format!("knobu-{}-{}.png", app_id_suffix.to_lowercase(), std::process::id()));
-    let ok = std::process::Command::new("grim")
-        .arg(&tmp)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let ok = std::process::Command::new("grim").arg(&tmp).status().map(|s| s.success()).unwrap_or(false);
     if !ok {
         eprintln!("Screen capture failed (requires grim on Wayland).");
         return 1;
     }
-
-    let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.{app_id_suffix}"))
-        .build();
+    let app = adw::Application::builder().application_id(&format!("{APP_ID}.{app_id_suffix}")).build();
+    app.connect_startup(|_| apply_style());
     let img_path = tmp.clone();
     let title_s = title.to_string();
     app.connect_activate(move |app| {
         let picture = gtk4::Picture::for_filename(&img_path);
-        let scroller = gtk4::ScrolledWindow::builder()
-            .child(&picture)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
+        let scroller = gtk4::ScrolledWindow::builder().child(&picture).vexpand(true).hexpand(true).build();
         let close_btn = gtk4::Button::builder().label("Close").build();
         let header = adw::HeaderBar::new();
         header.pack_end(&close_btn);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&scroller));
-
-        let win = adw::ApplicationWindow::builder()
-            .application(app)
-            .title(&title_s)
-            .default_width(1024)
-            .default_height(640)
-            .content(&toolbar)
-            .build();
+        let win = adw::ApplicationWindow::builder().application(app).title(&title_s).default_width(1024).default_height(640).content(&toolbar).build();
         let win_weak = win.downgrade();
-        close_btn.connect_clicked(move |_| {
-            if let Some(w) = win_weak.upgrade() {
-                w.close();
-            }
-        });
+        close_btn.connect_clicked(move |_| { if let Some(w) = win_weak.upgrade() { w.close(); } });
         win.present();
     });
     let code = app.run_with_args::<&str>(&[]).into();

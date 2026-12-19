@@ -1,4 +1,5 @@
 data/io.github.Aries_Surya.Knobu.desktop usr/share/applications
 data/icons/io.github.Aries_Surya.Knobu.svg usr/share/icons/hicolor/scalable/apps
+data/icons/ui/*.svg usr/share/knobu/icons
 data/70-knobu-uinput.rules usr/lib/udev/rules.d
 data/knobu.service usr/lib/systemd/user
