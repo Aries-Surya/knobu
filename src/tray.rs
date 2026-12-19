@@ -18,7 +18,7 @@ pub struct KnobuTray;
 
 fn cached_public_ip() -> &'static Mutex<String> {
     static IP: OnceLock<Mutex<String>> = OnceLock::new();
-    IP.get_or_init(|| Mutex::new("Click Refresh".to_string()))
+    IP.get_or_init(|| Mutex::new("Fetching…".to_string()))
 }
 
 fn fetch_public_ip() -> String {
@@ -101,7 +101,7 @@ impl Tray for KnobuTray {
     }
 
     fn icon_name(&self) -> String {
-        "knobu-dashboard-symbolic".to_string()
+        APP_ID.to_string()
     }
 
     fn icon_theme_path(&self) -> String {
@@ -377,10 +377,19 @@ impl Tray for KnobuTray {
     }
 }
 
-/// Spawn the system tray on a detached background thread.
+/// Spawn the system tray on a detached background thread and warm up the cached Public IP.
 pub fn spawn() {
     use ksni::blocking::TrayMethods;
-    if let Err(err) = KnobuTray.spawn() {
-        tracing::warn!(error = %err, "failed to start system tray");
+    match KnobuTray.spawn() {
+        Ok(handle) => {
+            std::thread::spawn(move || {
+                let ip = fetch_public_ip();
+                if let Ok(mut g) = cached_public_ip().lock() {
+                    *g = ip;
+                }
+                handle.update(|_| {});
+            });
+        }
+        Err(err) => tracing::warn!(error = %err, "failed to start system tray"),
     }
 }
