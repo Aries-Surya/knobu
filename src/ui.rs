@@ -1327,36 +1327,248 @@ fn build_general_page() -> adw::PreferencesPage {
 }
 
 pub fn run_command_bar() -> i32 {
+    const BAR_CSS: &str = r#"
+    window.knobu-bar-window {
+      background-color: #1e1e22;
+      color: #f0f0f4;
+      border: 1px solid #36363d;
+      border-radius: 12px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+    }
+    entry.knobu-bar-entry {
+      font-size: 1.15em;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background-color: #26262b;
+      border: 1px solid #3c3c45;
+      color: #ffffff;
+    }
+    entry.knobu-bar-entry:focus-within {
+      border-color: @accent_color;
+      box-shadow: 0 0 0 1px @accent_color;
+    }
+    list.knobu-bar-list { background: transparent; }
+    list.knobu-bar-list > row {
+      padding: 8px 12px;
+      border-radius: 8px;
+      background-color: transparent;
+      border: 1px solid transparent;
+      margin-bottom: 3px;
+    }
+    list.knobu-bar-list > row:selected,
+    list.knobu-bar-list > row:hover {
+      background-color: #32323c;
+      border-color: alpha(@accent_color, 0.7);
+    }
+    .knobu-bar-title { font-size: 1.02em; font-weight: 600; color: #ffffff; }
+    .knobu-bar-subtitle { font-size: 0.84em; color: #92929e; }
+    .knobu-bar-badge {
+      font-size: 0.72em;
+      font-weight: 500;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background-color: #2d2d35;
+      color: #a4a4b2;
+      border: 1px solid #3e3e4a;
+    }
+    "#;
+
     let app = adw::Application::builder().application_id(&format!("{APP_ID}.CommandBar")).build();
-    app.connect_startup(|_| apply_style());
+    app.connect_startup(|_| {
+        apply_style();
+        if let Some(display) = gdk::Display::default() {
+            let p = gtk4::CssProvider::new();
+            p.load_from_data(BAR_CSS);
+            gtk4::style_context_add_provider_for_display(&display, &p, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        }
+    });
     app.connect_activate(|app| {
-        let entry = gtk4::SearchEntry::builder().placeholder_text("Math, units (100 C in F), or :emoji…").hexpand(true).build();
-        let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::Single).css_classes(["boxed-list"]).build();
+        // Scan installed desktop apps once for instant fuzzy launch.
+        let mut apps: Vec<(String, String, String)> = Vec::new();
+        let user_apps = crate::config::home_dir().join(".local/share/applications");
+        for dir in [Path::new("/usr/share/applications"), user_apps.as_path()] {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for ent in entries.flatten() {
+                    let path = ent.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                        continue;
+                    }
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        let f = crate::modules::system_prefs::parse_desktop_entry(&text);
+                        if f.get("NoDisplay").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false) {
+                            continue;
+                        }
+                        if let (Some(name), Some(exec)) = (f.get("Name"), f.get("Exec")) {
+                            let icon = f.get("Icon").cloned().unwrap_or_else(|| "application-x-executable-symbolic".into());
+                            let clean_exec = exec.split_whitespace().filter(|tok| !tok.starts_with('%')).collect::<Vec<_>>().join(" ");
+                            apps.push((name.clone(), clean_exec, icon));
+                        }
+                    }
+                }
+            }
+        }
+        let apps = Rc::new(apps);
+
+        let entry = gtk4::Entry::builder()
+            .placeholder_text("Search apps, calculate, convert units, :emoji, or >command…")
+            .hexpand(true)
+            .css_classes(["knobu-bar-entry"])
+            .build();
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::Single)
+            .css_classes(["knobu-bar-list"])
+            .build();
+        let scroller = gtk4::ScrolledWindow::builder()
+            .child(&list)
+            .vexpand(true)
+            .max_content_height(380)
+            .propagate_natural_height(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .build();
+
+        let actions: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let make_row = |icon: &str, title: &str, subtitle: &str, badge: &str| -> gtk4::ListBoxRow {
+            let h = gtk4::Box::builder().spacing(12).valign(gtk4::Align::Center).build();
+            h.append(&gtk4::Image::builder().icon_name(icon).pixel_size(24).build());
+            let txt = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(1).hexpand(true).build();
+            txt.append(&gtk4::Label::builder().label(title).xalign(0.0).ellipsize(gtk4::pango::EllipsizeMode::End).css_classes(["knobu-bar-title"]).build());
+            if !subtitle.is_empty() {
+                txt.append(&gtk4::Label::builder().label(subtitle).xalign(0.0).ellipsize(gtk4::pango::EllipsizeMode::End).css_classes(["knobu-bar-subtitle"]).build());
+            }
+            h.append(&txt);
+            h.append(&gtk4::Label::builder().label(badge).valign(gtk4::Align::Center).css_classes(["knobu-bar-badge"]).build());
+            gtk4::ListBoxRow::builder().child(&h).build()
+        };
+
         let list_c = list.clone();
-        entry.connect_search_changed(move |e| {
+        let apps_c = apps.clone();
+        let actions_c = actions.clone();
+        entry.connect_changed(move |e| {
             while let Some(child) = list_c.first_child() {
                 list_c.remove(&child);
             }
+            actions_c.borrow_mut().clear();
             let q = e.text().to_string();
             let trimmed = q.trim();
-            if trimmed.is_empty() { return; }
-            if trimmed.starts_with(':') {
-                for (name, glyph) in crate::modules::commandbar::search_emoji(trimmed).into_iter().take(10) {
-                    list_c.append(&adw::ActionRow::builder().title(&format!("{glyph}  :{name}")).build());
-                }
+            if trimmed.is_empty() {
                 return;
             }
-            if let Ok(val) = crate::modules::commandbar::eval_math(trimmed) {
-                list_c.append(&adw::ActionRow::builder().title(&format!("= {val}")).subtitle("Calculator").build());
+            if trimmed.starts_with(':') {
+                for (name, glyph) in crate::modules::commandbar::search_emoji(trimmed).into_iter().take(8) {
+                    list_c.append(&make_row("face-smile-symbolic", &format!("{glyph}  :{name}"), "Press Enter to copy", "Emoji"));
+                    actions_c.borrow_mut().push(("copy".into(), glyph.to_string()));
+                }
+            } else if let Some(cmd) = trimmed.strip_prefix('>') {
+                let cmd = cmd.trim();
+                if !cmd.is_empty() {
+                    list_c.append(&make_row("utilities-terminal-symbolic", cmd, "Run shell command", "Shell"));
+                    actions_c.borrow_mut().push(("shell".into(), cmd.to_string()));
+                }
+            } else {
+                if let Ok(val) = crate::modules::commandbar::eval_math(trimmed) {
+                    let s = format!("{val}");
+                    list_c.append(&make_row("accessories-calculator-symbolic", &s, "Press Enter to copy", "Calc"));
+                    actions_c.borrow_mut().push(("copy".into(), s));
+                }
+                if let Some(conv) = crate::modules::commandbar::convert_units(trimmed) {
+                    list_c.append(&make_row("accessories-calculator-symbolic", &conv, "Press Enter to copy", "Convert"));
+                    actions_c.borrow_mut().push(("copy".into(), conv));
+                }
+                let mut hits: Vec<(u32, &(String, String, String))> = apps_c
+                    .iter()
+                    .filter_map(|a| crate::modules::commandbar::fuzzy_score(trimmed, &a.0).map(|sc| (sc, a)))
+                    .collect();
+                hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.0.cmp(&b.1.0)));
+                for (_, (name, exec, icon)) in hits.into_iter().take(8) {
+                    list_c.append(&make_row(icon, name, exec, "App"));
+                    actions_c.borrow_mut().push(("shell".into(), exec.clone()));
+                }
             }
-            if let Some(conv) = crate::modules::commandbar::convert_units(trimmed) {
-                list_c.append(&adw::ActionRow::builder().title(&conv).subtitle("Unit Converter").build());
+            if let Some(first) = list_c.row_at_index(0) {
+                list_c.select_row(Some(&first));
             }
         });
-        let vbox = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(12).margin_top(16).margin_bottom(16).margin_start(16).margin_end(16).build();
+
+        let vbox = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(10)
+            .margin_top(14)
+            .margin_bottom(14)
+            .margin_start(14)
+            .margin_end(14)
+            .build();
         vbox.append(&entry);
-        vbox.append(&gtk4::ScrolledWindow::builder().child(&list).vexpand(true).min_content_height(220).build());
-        let win = adw::ApplicationWindow::builder().application(app).title("Knobu Command Bar").default_width(560).default_height(340).content(&vbox).build();
+        vbox.append(&scroller);
+
+        let win = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Knobu Command Bar")
+            .decorated(false)
+            .resizable(false)
+            .default_width(620)
+            .css_classes(["knobu-bar-window"])
+            .content(&vbox)
+            .build();
+
+        // Execute selected row on Enter or click.
+        let run_selected = {
+            let acts = actions.clone();
+            let list_r = list.clone();
+            let w_weak = win.downgrade();
+            move || {
+                let idx = list_r.selected_row().map(|r| r.index() as usize).unwrap_or(0);
+                if let Some((kind, payload)) = acts.borrow().get(idx).cloned() {
+                    if kind == "copy" {
+                        use std::io::Write;
+                        if let Ok(mut child) = std::process::Command::new("wl-copy").stdin(std::process::Stdio::piped()).spawn() {
+                            if let Some(mut stdin) = child.stdin.take() {
+                                let _ = stdin.write_all(payload.as_bytes());
+                            }
+                            let _ = child.wait();
+                        }
+                    } else if kind == "shell" {
+                        let _ = std::process::Command::new("sh")
+                            .args(["-c", &payload])
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn();
+                    }
+                }
+                if let Some(w) = w_weak.upgrade() {
+                    w.close();
+                }
+            }
+        };
+        let rs_enter = run_selected.clone();
+        entry.connect_activate(move |_| rs_enter());
+        list.connect_row_activated(move |_, _| run_selected());
+
+        // Close on Escape.
+        let key_ctrl = gtk4::EventControllerKey::new();
+        let w_esc = win.downgrade();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(w) = w_esc.upgrade() {
+                    w.close();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        win.add_controller(key_ctrl);
+
+        // Auto-dismiss when clicking outside (once window has been active at least once).
+        let was_active = Rc::new(RefCell::new(false));
+        win.connect_is_active_notify(move |w| {
+            if w.is_active() {
+                *was_active.borrow_mut() = true;
+            } else if *was_active.borrow() {
+                w.close();
+            }
+        });
+
         win.present();
         entry.grab_focus();
     });

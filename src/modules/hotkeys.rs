@@ -1,7 +1,7 @@
 //! Global `evdev` hotkey listener wired directly to configured shortcuts in `config.toml`.
 
-use std::collections::HashSet;
-use std::process::{Command, Stdio};
+use std::collections::{HashMap, HashSet};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -139,14 +139,30 @@ fn load_bindings() -> Vec<Binding> {
     bindings
 }
 
-fn spawn_self(args: &[&str]) {
+fn toggle_or_spawn(args: &[&str], active: &mut HashMap<&'static str, Child>, key: &'static str) {
+    let toggleable = matches!(key, "command-bar" | "clipboard" | "fancyzones" | "shortcut-guide");
+    if toggleable {
+        if let Some(mut child) = active.remove(key) {
+            if matches!(child.try_wait(), Ok(None)) {
+                tracing::info!(module = "hotkeys", cmd = key, "closing active popup (toggle)");
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe)
+        if let Ok(child) = Command::new(exe)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn();
+            .spawn()
+        {
+            if toggleable {
+                active.insert(key, child);
+            }
+        }
     }
 }
 
@@ -179,6 +195,7 @@ impl KnobuModule for HotkeysModule {
         }
 
         let mut held: HashSet<KeyCode> = HashSet::new();
+        let mut active: HashMap<&'static str, Child> = HashMap::new();
         while !stop.load(Ordering::SeqCst) {
             let mut had_event = false;
             for dev in &mut keyboards {
@@ -203,7 +220,9 @@ impl KnobuModule for HotkeysModule {
                                         && b.spec.super_key == super_key
                                     {
                                         tracing::info!(module = "hotkeys", args = ?b.args, "hotkey triggered");
-                                        spawn_self(b.args);
+                                        if let Some(&cmd_key) = b.args.first() {
+                                            toggle_or_spawn(b.args, &mut active, cmd_key);
+                                        }
                                     }
                                 }
                             }

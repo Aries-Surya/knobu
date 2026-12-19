@@ -27,6 +27,7 @@ pub fn defaults() -> Table {
     t.insert("swipe3_left".into(), TomlValue::String("previous_track".into()));
     t.insert("swipe3_right".into(), TomlValue::String("next_track".into()));
     t.insert("tap3_action".into(), TomlValue::String("mute".into()));
+    t.insert("tap4_action".into(), TomlValue::String("mute".into()));
     t.insert("swipe4_up".into(), TomlValue::String("overview".into()));
     t.insert("swipe4_down".into(), TomlValue::String("show_desktop".into()));
     t.insert("swipe4_left".into(), TomlValue::String("workspace_left".into()));
@@ -44,6 +45,7 @@ pub struct TouchpadModule {
     swipe3_left: String,
     swipe3_right: String,
     tap3_action: String,
+    tap4_action: String,
     swipe4_up: String,
     swipe4_down: String,
     swipe4_left: String,
@@ -62,6 +64,7 @@ impl TouchpadModule {
             swipe3_left: config::get_str(s, "swipe3_left", "previous_track").to_string(),
             swipe3_right: config::get_str(s, "swipe3_right", "next_track").to_string(),
             tap3_action: config::get_str(s, "tap3_action", "mute").to_string(),
+            tap4_action: config::get_str(s, "tap4_action", "mute").to_string(),
             swipe4_up: config::get_str(s, "swipe4_up", "overview").to_string(),
             swipe4_down: config::get_str(s, "swipe4_down", "show_desktop").to_string(),
             swipe4_left: config::get_str(s, "swipe4_left", "workspace_left").to_string(),
@@ -257,6 +260,9 @@ impl KnobuModule for TouchpadModule {
                                         }
                                         GestureEvent::Tap { fingers } if fingers == 3 => {
                                             run_gesture_action(&self.tap3_action);
+                                        }
+                                        GestureEvent::Tap { fingers } if fingers == 4 => {
+                                            run_gesture_action(&self.tap4_action);
                                         }
                                         _ => {}
                                     }
