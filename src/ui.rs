@@ -1497,7 +1497,10 @@ pub fn run_command_bar() -> i32 {
     }
     "#;
 
-    let app = adw::Application::builder().application_id(&format!("{APP_ID}.CommandBar")).build();
+    let app = adw::Application::builder()
+        .application_id(&format!("{APP_ID}.CommandBar"))
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
     app.connect_startup(|_| {
         apply_style();
         if let Some(display) = gdk::Display::default() {
@@ -1683,16 +1686,6 @@ pub fn run_command_bar() -> i32 {
         });
         win.add_controller(key_ctrl);
 
-        // Auto-dismiss when clicking outside (once window has been active at least once).
-        let was_active = Rc::new(RefCell::new(false));
-        win.connect_is_active_notify(move |w| {
-            if w.is_active() {
-                *was_active.borrow_mut() = true;
-            } else if *was_active.borrow() {
-                w.close();
-            }
-        });
-
         win.present();
         entry.grab_focus();
     });
@@ -1748,7 +1741,10 @@ const CLIP_CSS: &str = r#"
 pub fn run_clipboard() -> i32 {
     use crate::modules::clipboard::{storage, transforms};
 
-    let app = adw::Application::builder().application_id(&format!("{APP_ID}.Clipboard")).build();
+    let app = adw::Application::builder()
+        .application_id(&format!("{APP_ID}.Clipboard"))
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
     app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
         if let Some(display) = gdk::Display::default() {
@@ -1793,14 +1789,6 @@ pub fn run_clipboard() -> i32 {
             .build();
 
         let activated = Rc::new(RefCell::new(false));
-        let act_c = Rc::clone(&activated);
-        win.connect_is_active_notify(move |w| {
-            if w.is_active() {
-                *act_c.borrow_mut() = true;
-            } else if *act_c.borrow() {
-                w.close();
-            }
-        });
 
         let keys = gtk4::EventControllerKey::new();
         let win_esc = win.clone();
