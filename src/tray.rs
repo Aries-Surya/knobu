@@ -104,6 +104,14 @@ impl Tray for KnobuTray {
         "knobu-dashboard-symbolic".to_string()
     }
 
+    fn icon_theme_path(&self) -> String {
+        let user = crate::config::data_dir().join("icons");
+        if user.is_dir() {
+            return user.to_string_lossy().to_string();
+        }
+        "/usr/share/knobu/icons".to_string()
+    }
+
     fn title(&self) -> String {
         "Knobu".to_string()
     }
