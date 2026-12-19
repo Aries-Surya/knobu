@@ -251,6 +251,28 @@ pub fn read_power_supply() -> (i64, bool) {
     (battery, ac_online)
 }
 
+/// Read root filesystem (`/`) disk usage via `statvfs` -> `(used_gb, total_gb, used_percent)`.
+pub fn read_root_disk_usage() -> (f64, f64, f64) {
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let path = std::ffi::CString::new("/").unwrap();
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let frsize = stat.f_frsize as f64;
+    let total_bytes = (stat.f_blocks as f64) * frsize;
+    let avail_bytes = (stat.f_bavail as f64) * frsize;
+    if total_bytes <= 0.0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let used_bytes = (total_bytes - avail_bytes).max(0.0);
+    let gb = 1024.0 * 1024.0 * 1024.0;
+    (
+        round2(used_bytes / gb),
+        round2(total_bytes / gb),
+        round1(100.0 * used_bytes / total_bytes),
+    )
+}
+
 pub fn collect_metrics(sample_ms: u64) -> SystemMetrics {
     let s1 = fs::read_to_string("/proc/stat")
         .map(|t| parse_proc_stat(&t))
@@ -365,5 +387,13 @@ Inter-|   Receive | Transmit
         };
         let alerts = evaluate_health_alerts(&m, 90.0, 95.0, 15);
         assert_eq!(alerts.len(), 3);
+    }
+
+    #[test]
+    fn reads_root_disk_usage() {
+        let (used, total, pct) = read_root_disk_usage();
+        assert!(total > 0.0);
+        assert!(used >= 0.0 && used <= total);
+        assert!(pct >= 0.0 && pct <= 100.0);
     }
 }

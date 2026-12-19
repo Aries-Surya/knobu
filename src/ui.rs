@@ -1,7 +1,7 @@
 //! Native GTK4 + Libadwaita UI matching Knobu's original theme, sidebar, Dashboard, and pages.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -606,18 +606,7 @@ fn build_module_page(id: &str, dots: Rc<RefCell<HashMap<String, gtk4::Box>>>) ->
     // Module-specific live details & quick launchers
     match id {
         "sysmon" => {
-            let g = adw::PreferencesGroup::builder().title("Live Hardware Metrics").build();
-            let metrics = crate::modules::sysmon::collect_metrics(150);
-            for (t, v) in [
-                ("CPU", format!("{:.1}% ({} cores)", metrics.cpu_percent, metrics.per_core.len())),
-                ("Memory", format!("{:.2} / {:.2} GB ({:.1}%)", metrics.mem_used_gb, metrics.mem_total_gb, metrics.mem_percent)),
-                ("Thermal", format!("{:.1} °C", metrics.max_temp_c)),
-                ("Network", format!("↓ {:.1} KB/s  ↑ {:.1} KB/s", metrics.net_rx_kbps, metrics.net_tx_kbps)),
-                ("Power", format!("{}% ({})", metrics.battery_percent, if metrics.ac_online { "AC" } else { "Battery" })),
-            ] {
-                g.add(&adw::ActionRow::builder().title(t).subtitle(&v).build());
-            }
-            page.add(&g);
+            page.add(&build_live_sysmon_group());
         }
         "sound" => {
             let g = adw::PreferencesGroup::builder().title("Audio Devices & Streams").build();
@@ -680,6 +669,198 @@ fn build_module_page(id: &str, dots: Rc<RefCell<HashMap<String, gtk4::Box>>>) ->
     }
 
     page
+}
+
+fn build_live_sysmon_group() -> adw::PreferencesGroup {
+    use crate::modules::sysmon;
+    const SAMPLES: usize = 60;
+
+    fn make_graph_card(
+        title: &str,
+        color: (f64, f64, f64),
+        history: Rc<RefCell<VecDeque<f64>>>,
+        auto_scale: bool,
+    ) -> (gtk4::Box, gtk4::Label, gtk4::Label, gtk4::DrawingArea) {
+        let card = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(6)
+            .hexpand(true)
+            .css_classes(["card", "module-card"])
+            .build();
+        let top = gtk4::Box::builder().spacing(8).build();
+        top.append(&gtk4::Label::builder().label(title).xalign(0.0).hexpand(true).css_classes(["heading"]).build());
+        let val_lbl = gtk4::Label::builder().label("—").css_classes(["title-4"]).build();
+        top.append(&val_lbl);
+        card.append(&top);
+
+        let sub_lbl = gtk4::Label::builder().label("").xalign(0.0).css_classes(["dim-label", "caption"]).build();
+        card.append(&sub_lbl);
+
+        let area = gtk4::DrawingArea::builder()
+            .content_height(92)
+            .hexpand(true)
+            .build();
+        area.set_draw_func(move |_a, cr, width, height| {
+            let w = width as f64;
+            let h = height as f64;
+            let data = history.borrow();
+
+            // Subtle horizontal grid lines
+            cr.set_source_rgba(0.5, 0.5, 0.5, 0.16);
+            cr.set_line_width(1.0);
+            for i in 1..4 {
+                let y = h * (i as f64) / 4.0;
+                cr.move_to(0.0, y);
+                cr.line_to(w, y);
+                let _ = cr.stroke();
+            }
+
+            if data.len() < 2 {
+                return;
+            }
+            let max_val = if auto_scale {
+                data.iter().copied().fold(10.0_f64, f64::max)
+            } else {
+                100.0
+            };
+            let step = w / ((SAMPLES - 1) as f64);
+            let offset = (SAMPLES.saturating_sub(data.len())) as f64 * step;
+
+            // Filled area under curve
+            cr.move_to(offset, h);
+            for (i, &v) in data.iter().enumerate() {
+                let x = offset + (i as f64) * step;
+                let y = h - (v / max_val).clamp(0.0, 1.0) * (h - 4.0) - 2.0;
+                cr.line_to(x, y);
+            }
+            let last_x = offset + ((data.len() - 1) as f64) * step;
+            cr.line_to(last_x, h);
+            cr.close_path();
+            cr.set_source_rgba(color.0, color.1, color.2, 0.20);
+            let _ = cr.fill();
+
+            // Stroke line
+            for (i, &v) in data.iter().enumerate() {
+                let x = offset + (i as f64) * step;
+                let y = h - (v / max_val).clamp(0.0, 1.0) * (h - 4.0) - 2.0;
+                if i == 0 {
+                    cr.move_to(x, y);
+                } else {
+                    cr.line_to(x, y);
+                }
+            }
+            cr.set_source_rgba(color.0, color.1, color.2, 0.95);
+            cr.set_line_width(2.0);
+            let _ = cr.stroke();
+        });
+        card.append(&area);
+        (card, val_lbl, sub_lbl, area)
+    }
+
+    let cpu_hist = Rc::new(RefCell::new(VecDeque::<f64>::with_capacity(SAMPLES)));
+    let mem_hist = Rc::new(RefCell::new(VecDeque::<f64>::with_capacity(SAMPLES)));
+    let disk_hist = Rc::new(RefCell::new(VecDeque::<f64>::with_capacity(SAMPLES)));
+    let net_hist = Rc::new(RefCell::new(VecDeque::<f64>::with_capacity(SAMPLES)));
+
+    let (cpu_card, cpu_val, cpu_sub, cpu_area) = make_graph_card("CPU", (0.21, 0.52, 0.89), cpu_hist.clone(), false);
+    let (mem_card, mem_val, mem_sub, mem_area) = make_graph_card("Memory", (0.57, 0.25, 0.67), mem_hist.clone(), false);
+    let (disk_card, disk_val, disk_sub, disk_area) = make_graph_card("Disk (/)", (0.90, 0.56, 0.14), disk_hist.clone(), false);
+    let (net_card, net_val, net_sub, net_area) = make_graph_card("Network", (0.18, 0.76, 0.49), net_hist.clone(), true);
+
+    let grid = gtk4::Grid::builder()
+        .row_spacing(12)
+        .column_spacing(12)
+        .row_homogeneous(true)
+        .column_homogeneous(true)
+        .build();
+    grid.attach(&cpu_card, 0, 0, 1, 1);
+    grid.attach(&mem_card, 1, 0, 1, 1);
+    grid.attach(&disk_card, 0, 1, 1, 1);
+    grid.attach(&net_card, 1, 1, 1, 1);
+
+    let extra_row = adw::ActionRow::builder().title("Thermal & Power").subtitle("Sampling…").build();
+
+    let prev_stat = Rc::new(RefCell::new(
+        std::fs::read_to_string("/proc/stat").map(|t| sysmon::parse_proc_stat(&t)).unwrap_or_default(),
+    ));
+    let prev_net = Rc::new(RefCell::new(
+        std::fs::read_to_string("/proc/net/dev").map(|t| sysmon::parse_net_dev_bytes(&t)).unwrap_or((0, 0)),
+    ));
+
+    let push_sample = |hist: &Rc<RefCell<VecDeque<f64>>>, v: f64| {
+        let mut d = hist.borrow_mut();
+        if d.len() == SAMPLES {
+            d.pop_front();
+        }
+        d.push_back(v);
+    };
+
+    let poll = {
+        let extra_c = extra_row.clone();
+        move || {
+            let cur_stat = std::fs::read_to_string("/proc/stat").map(|t| sysmon::parse_proc_stat(&t)).unwrap_or_default();
+            let (cpu_pct, per_core) = sysmon::compute_cpu_usage(&prev_stat.borrow(), &cur_stat);
+            *prev_stat.borrow_mut() = cur_stat;
+
+            let (mem_used, mem_total, mem_pct) = std::fs::read_to_string("/proc/meminfo")
+                .map(|t| sysmon::parse_meminfo(&t))
+                .unwrap_or((0.0, 0.0, 0.0));
+            let (disk_used, disk_total, disk_pct) = sysmon::read_root_disk_usage();
+
+            let (rx, tx) = std::fs::read_to_string("/proc/net/dev")
+                .map(|t| sysmon::parse_net_dev_bytes(&t))
+                .unwrap_or((0, 0));
+            let (prx, ptx) = *prev_net.borrow();
+            *prev_net.borrow_mut() = (rx, tx);
+            let rx_kbps = rx.saturating_sub(prx) as f64 / 1024.0;
+            let tx_kbps = tx.saturating_sub(ptx) as f64 / 1024.0;
+            let total_kbps = rx_kbps + tx_kbps;
+
+            push_sample(&cpu_hist, cpu_pct);
+            push_sample(&mem_hist, mem_pct);
+            push_sample(&disk_hist, disk_pct);
+            push_sample(&net_hist, total_kbps);
+
+            cpu_val.set_label(&format!("{cpu_pct:.1}%"));
+            cpu_sub.set_label(&format!("{} logical cores", per_core.len()));
+            mem_val.set_label(&format!("{mem_pct:.1}%"));
+            mem_sub.set_label(&format!("{mem_used:.2} / {mem_total:.2} GB"));
+            disk_val.set_label(&format!("{disk_pct:.1}%"));
+            disk_sub.set_label(&format!("{disk_used:.1} / {disk_total:.1} GB"));
+            net_val.set_label(&format!("{total_kbps:.1} KB/s"));
+            net_sub.set_label(&format!("↓ {rx_kbps:.1} KB/s · ↑ {tx_kbps:.1} KB/s"));
+
+            let temp = sysmon::read_max_temp_c(Path::new("/sys/class/hwmon"));
+            let (bat, ac) = sysmon::read_power_supply();
+            extra_c.set_subtitle(&format!("Max temp: {temp:.1} °C · Battery: {bat}% ({})", if ac { "AC" } else { "Discharging" }));
+
+            cpu_area.queue_draw();
+            mem_area.queue_draw();
+            disk_area.queue_draw();
+            net_area.queue_draw();
+        }
+    };
+
+    poll();
+    let grid_weak = grid.downgrade();
+    glib::timeout_add_seconds_local(1, move || {
+        if let Some(g) = grid_weak.upgrade() {
+            if g.is_mapped() {
+                poll();
+            }
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
+        }
+    });
+
+    let group = adw::PreferencesGroup::builder()
+        .title("Live Performance")
+        .description("Task Manager-style 60-second rolling graphs (updates every 1s)")
+        .build();
+    group.add(&grid);
+    group.add(&extra_row);
+    group
 }
 
 fn build_devops_page() -> adw::PreferencesPage {
