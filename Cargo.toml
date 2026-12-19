@@ -1,0 +1,39 @@
+[package]
+name = "knobu"
+version = "0.7.0"
+edition = "2024"
+description = "PowerToys-style utilities for Ubuntu and its flavours"
+license = "GPL-3.0-or-later"
+readme = "README.md"
+
+[[bin]]
+name = "knobu"
+path = "src/main.rs"
+
+[features]
+default = ["gui", "tray"]
+gui = ["dep:gtk4", "dep:libadwaita"]
+tray = ["dep:ksni"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+signal-hook = "0.3"
+chrono = "0.4"
+regex = "1"
+base64 = "0.22"
+rusqlite = { version = "0.32", features = ["bundled"] }
+evdev = "0.13"
+libc = "0.2"
+gtk4 = { version = "0.9", optional = true }
+libadwaita = { version = "0.7", package = "libadwaita", features = ["v1_5"], optional = true }
+ksni = { version = "0.3", features = ["blocking"], optional = true }
+
+[profile.release]
+lto = true
+strip = true
+opt-level = "s"

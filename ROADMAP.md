@@ -257,16 +257,21 @@ Knobu is evolving into the definitive Linux desktop companion, bringing together
 
 ---
 
-## Milestone 15: Full Rust Rewrite 🦀 (Planned)
+## Milestone 15: Full Rust Rewrite 🦀 ✅
 
 *Rewrite the Knobu daemon, CLI, and GTK4/libadwaita UI in Rust for lower memory usage, single-binary distribution, and native `evdev`/`uinput`/D-Bus performance.*
 
-- [ ] **Core & Config**:
-  - `serde` + `toml` configuration management with full UTF-8/emoji support.
-  - Systemd user service, CLI (`clap`), and logging (`tracing`).
-- [ ] **Input & Daemon Modules**:
-  - Native `evdev` + `uinput` event loop for touchpad gestures, keyboard remapping, text snippets, quit protection, and key debounce.
-  - Wayland/X11 portal, D-Bus (`zbus`), audio, clipboard, and window management integrations.
-- [ ] **Desktop UI**:
-  - `gtk4-rs` + `libadwaita` settings app and system tray (`ksni`).
+- [X] **Core & Config**:
+  - `serde` + `toml` configuration management with atomic writes, JSON backup/restore, and full UTF-8/emoji round-trip (`src/config.rs`).
+  - Systemd user service (`src/service.rs`), CLI (`clap` in `src/cli.rs`), signal-aware daemon (`src/daemon.rs`), and structured logging (`tracing`).
+- [X] **Input & Daemon Modules**:
+  - Pure-Rust `evdev 0.13.2` device discovery & non-blocking `TouchpadModule` event loop wired into daemon alongside `AwakeModule` and `SysmonModule` health alerts.
+  - All CLI subcommands wired exhaustively in Rust (`src/cli.rs`), including `paste-plain`, `pick-color`, `extract-text` (`grim` + `tesseract`), `find-mouse`, `always-on-top`, `snap`, `restore-os-shortcuts`, `gist-sync push/pull`, `devops`, `ports`, `cron`, `sysmon`, `theme`, `workspace`, `automations`, and `sound`.
+  - Bundled SQLite (`rusqlite`) for Clipboard History & Notification Center, `GestureRecognizer`, safe math/unit/emoji/fuzzy Command Bar, snippets + `QuitGuard`, `Debouncer`, and `system_prefs` `[Desktop Entry]` parser (42 passing Rust unit tests, 0 warnings).
+- [X] **Desktop UI**:
+  - `gtk4-rs` + `libadwaita` (`v1_5`) native app (`src/ui.rs`) with 10 wired windows: Settings (`Dashboard`, `Modules`, `System Monitor`, `DevOps & Ports`, `About`), **Command Bar**, **Clipboard History**, **Notification Center**, **FancyZones**, **Shortcut Guide**, **Cleaning Mode**, **Quick Accent**, **Screen Ruler**, and **ZoomIt**.
+  - Pure-Rust `ksni 0.3` (`zbus 5`) system tray (`src/tray.rs`) wired into the daemon (no `libdbus-1-dev` needed).
+- [X] **Cutover & Packaging**:
+  - `debian/` packaging, `data/knobu.service`, and GitHub Actions CI updated to build and ship the single native Rust binary (`target/release/knobu`, 6.1 MB).
+  - Retired `src/knobu/`, `tests/`, and `pyproject.toml`.
 

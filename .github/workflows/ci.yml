@@ -32,6 +32,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install build and test dependencies
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list* /etc/apt/sources.list.d/*microsoft*
@@ -39,25 +42,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             debhelper-compat \
-            dh-sequence-python3 \
-            pybuild-plugin-pyproject \
-            python3-all \
-            python3-setuptools \
-            python3-evdev \
-            python3-gi \
-            python3-gi-cairo \
-            gir1.2-gtk-4.0 \
-            gir1.2-adw-1
+            pkg-config \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libglib2.0-dev
 
       - name: Build Debian package
         run: |
           dpkg-buildpackage -us -uc -b
           mkdir -p dist
-          cp ../knobu_*_all.deb dist/
+          cp ../knobu_*_*.deb dist/
 
       - name: Verify package installation
         run: |
-          sudo apt-get install -y ./dist/knobu_*_all.deb
+          sudo apt-get install -y ./dist/knobu_*_*.deb
           knobu --version
           knobu --help
 
@@ -101,6 +99,9 @@ jobs:
         with:
           ref: ${{ needs.release-please.outputs.tag_name }}
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install build dependencies
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list* /etc/apt/sources.list.d/*microsoft*
@@ -108,15 +109,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             debhelper-compat \
-            dh-sequence-python3 \
-            pybuild-plugin-pyproject \
-            python3-all \
-            python3-setuptools \
-            python3-evdev \
-            python3-gi \
-            python3-gi-cairo \
-            gir1.2-gtk-4.0 \
-            gir1.2-adw-1
+            pkg-config \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libglib2.0-dev
 
       - name: Sync Debian package version
         run: |
@@ -130,7 +126,7 @@ jobs:
         run: |
           dpkg-buildpackage -us -uc -b
           mkdir -p dist
-          cp ../knobu_*_all.deb dist/
+          cp ../knobu_*_*.deb dist/
 
       - name: Archive production release bundle
         uses: actions/upload-artifact@v4
