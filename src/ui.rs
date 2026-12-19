@@ -1699,31 +1699,346 @@ pub fn run_command_bar() -> i32 {
     app.run_with_args::<&str>(&[]).into()
 }
 
+const CLIP_CSS: &str = r#"
+.knobu-clip-window {
+  background-color: #1e1e22;
+  color: #f0f0f4;
+  border: 1px solid #333338;
+  border-radius: 10px;
+}
+.knobu-clip-card {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background-color: #27272b;
+  border: 1px solid #38383f;
+  margin-bottom: 6px;
+}
+.knobu-clip-card:hover, .knobu-clip-card:focus-within {
+  background-color: #323238;
+  border-color: @accent_color;
+}
+.knobu-clip-preview {
+  font-size: 0.9em;
+  color: #f0f0f4;
+}
+.knobu-clip-time {
+  font-size: 0.75em;
+  font-family: monospace;
+  color: #888892;
+}
+.knobu-clip-image {
+  border-radius: 4px;
+  background-color: #18181b;
+  margin-bottom: 4px;
+}
+.knobu-clip-btn {
+  padding: 4px;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 4px;
+  background-color: transparent;
+  color: #b0b0ba;
+}
+.knobu-clip-btn:hover {
+  background-color: #383842;
+  color: #ffffff;
+}
+"#;
+
 pub fn run_clipboard() -> i32 {
+    use crate::modules::clipboard::{storage, transforms};
+
     let app = adw::Application::builder().application_id(&format!("{APP_ID}.Clipboard")).build();
     app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
-        let entry = gtk4::SearchEntry::builder().placeholder_text("Search clipboard history…").hexpand(true).build();
-        let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::Single).css_classes(["boxed-list"]).build();
-        let populate = |list: &gtk4::ListBox, query: &str| {
-            while let Some(child) = list.first_child() { list.remove(&child); }
-            match crate::modules::clipboard::storage::ClipboardStorage::open(None).and_then(|db| db.list_clips(query, 50)) {
-                Ok(clips) if !clips.is_empty() => {
-                    for c in clips {
-                        let pin = if c.pinned { "📌 " } else { "" };
-                        list.append(&adw::ActionRow::builder().title(&format!("{pin}{}", c.preview)).subtitle(&c.kind).build());
+        if let Some(display) = gdk::Display::default() {
+            let p = gtk4::CssProvider::new();
+            p.load_from_data(CLIP_CSS);
+            gtk4::style_context_add_provider_for_display(&display, &p, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 10);
+        }
+
+        let cfg = config::load(None);
+        let clip_tbl = cfg.get("clipboard").and_then(|v| v.as_table());
+        let direct_paste = clip_tbl.map(|t| config::get_bool(t, "direct_paste", true)).unwrap_or(true);
+        let clean_urls = clip_tbl.map(|t| config::get_bool(t, "clean_urls", true)).unwrap_or(true);
+        let ignore_pw = clip_tbl.map(|t| config::get_bool(t, "ignore_passwords", true)).unwrap_or(true);
+        let max_items = clip_tbl.map(|t| config::get_i64(t, "max_items", 50).clamp(1, 500) as usize).unwrap_or(50);
+
+        if let Ok(db) = storage::ClipboardStorage::open(None) {
+            let types = storage::get_clipboard_types();
+            if !(ignore_pw && storage::is_sensitive_clipboard(&types)) {
+                if let Some(bytes) = storage::get_clipboard_image() {
+                    let _ = db.add_image_clip(&bytes, max_items);
+                } else if let Some(mut latest) = storage::get_clipboard_text() {
+                    if clean_urls && (latest.starts_with("http://") || latest.starts_with("https://")) {
+                        let cleaned = storage::clean_url(&latest);
+                        if cleaned != latest {
+                            storage::set_clipboard_text(&cleaned);
+                            latest = cleaned;
+                        }
                     }
+                    let _ = db.add_clip(&latest, "text", max_items);
                 }
-                _ => list.append(&adw::ActionRow::builder().title("No clipboard items found").build()),
             }
-        };
-        populate(&list, "");
-        let list_c = list.clone();
-        entry.connect_search_changed(move |e| populate(&list_c, e.text().as_str()));
-        let vbox = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(12).margin_top(16).margin_bottom(16).margin_start(16).margin_end(16).build();
+        }
+
+        let win = gtk4::Window::builder()
+            .application(app)
+            .title("Clipboard History")
+            .default_width(440)
+            .default_height(520)
+            .modal(false)
+            .icon_name(APP_ID)
+            .css_classes(["knobu-clip-window"])
+            .build();
+
+        let activated = Rc::new(RefCell::new(false));
+        let act_c = Rc::clone(&activated);
+        win.connect_is_active_notify(move |w| {
+            if w.is_active() {
+                *act_c.borrow_mut() = true;
+            } else if *act_c.borrow() {
+                w.close();
+            }
+        });
+
+        let keys = gtk4::EventControllerKey::new();
+        let win_esc = win.clone();
+        let act_esc = Rc::clone(&activated);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                *act_esc.borrow_mut() = false;
+                win_esc.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        win.add_controller(keys);
+
+        let vbox = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(10)
+            .margin_top(14)
+            .margin_bottom(14)
+            .margin_start(14)
+            .margin_end(14)
+            .build();
+
+        let header = gtk4::Box::builder().orientation(gtk4::Orientation::Horizontal).spacing(8).build();
+        header.append(&gtk4::Image::builder().icon_name(APP_ID).pixel_size(22).build());
+        header.append(&gtk4::Label::builder().label("Clipboard History").css_classes(["heading"]).build());
+        header.append(&gtk4::Box::builder().hexpand(true).build());
+        let clear_btn = gtk4::Button::builder()
+            .icon_name("edit-clear-all-symbolic")
+            .tooltip_text("Clear unpinned clips")
+            .css_classes(["flat", "knobu-clip-btn"])
+            .build();
+        header.append(&clear_btn);
+        vbox.append(&header);
+
+        let entry = gtk4::SearchEntry::builder().placeholder_text("Search clipboard…").hexpand(true).build();
         vbox.append(&entry);
-        vbox.append(&gtk4::ScrolledWindow::builder().child(&list).vexpand(true).min_content_height(300).build());
-        let win = adw::ApplicationWindow::builder().application(app).title("Knobu Clipboard History").default_width(520).default_height(420).content(&vbox).build();
+
+        let list_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(6)
+            .margin_end(6)
+            .build();
+        let scroll = gtk4::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .child(&list_box)
+            .build();
+        vbox.append(&scroll);
+
+        let rebuild: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        let lb_c = list_box.clone();
+        let entry_c = entry.clone();
+        let win_c = win.clone();
+        let act_p = Rc::clone(&activated);
+        let rebuild_ref = Rc::clone(&rebuild);
+
+        let do_rebuild: Rc<dyn Fn()> = Rc::new(move || {
+            while let Some(child) = lb_c.first_child() {
+                lb_c.remove(&child);
+            }
+            let query = entry_c.text().to_string();
+            let clips = storage::ClipboardStorage::open(None)
+                .and_then(|db| db.list_clips(&query, 50))
+                .unwrap_or_default();
+            if clips.is_empty() {
+                lb_c.append(&gtk4::Label::builder().label("No clipboard items found").margin_top(24).css_classes(["knobu-clip-time"]).build());
+                return;
+            }
+            for clip in clips {
+                let card = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Horizontal)
+                    .spacing(6)
+                    .css_classes(["knobu-clip-card"])
+                    .build();
+
+                let col = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .spacing(4)
+                    .hexpand(true)
+                    .build();
+                col.set_cursor_from_name(Some("pointer"));
+
+                if clip.kind == "image" && Path::new(&clip.content).exists() {
+                    let pic = gtk4::Picture::for_filename(&clip.content);
+                    pic.set_keep_aspect_ratio(true);
+                    pic.set_can_shrink(true);
+                    pic.set_size_request(-1, 90);
+                    pic.set_css_classes(&["knobu-clip-image"]);
+                    col.append(&pic);
+                    let meta = gtk4::Box::builder().orientation(gtk4::Orientation::Horizontal).spacing(8).build();
+                    meta.append(&gtk4::Label::builder().label(&clip.preview).css_classes(["knobu-clip-time"]).build());
+                    meta.append(&gtk4::Label::builder().label("•").css_classes(["knobu-clip-time"]).build());
+                    meta.append(&gtk4::Label::builder().label(&clip.formatted_time()).css_classes(["knobu-clip-time"]).build());
+                    col.append(&meta);
+                } else {
+                    let txt = gtk4::Label::builder()
+                        .label(&clip.preview)
+                        .xalign(0.0)
+                        .ellipsize(gtk4::pango::EllipsizeMode::End)
+                        .max_width_chars(40)
+                        .wrap(true)
+                        .lines(2)
+                        .css_classes(["knobu-clip-preview"])
+                        .build();
+                    let t_lbl = gtk4::Label::builder()
+                        .label(&clip.formatted_time())
+                        .xalign(0.0)
+                        .css_classes(["knobu-clip-time"])
+                        .build();
+                    col.append(&txt);
+                    col.append(&t_lbl);
+                }
+
+                let click = gtk4::GestureClick::builder().button(gdk::BUTTON_PRIMARY).build();
+                let kind_c = clip.kind.clone();
+                let content_c = clip.content.clone();
+                let w_paste = win_c.clone();
+                let a_paste = Rc::clone(&act_p);
+                click.connect_pressed(move |_, _, _, _| {
+                    *a_paste.borrow_mut() = false;
+                    w_paste.close();
+                    if kind_c == "image" {
+                        storage::set_clipboard_image(&content_c);
+                    } else {
+                        storage::set_clipboard_text(&content_c);
+                    }
+                    if direct_paste {
+                        std::thread::spawn(|| {
+                            storage::simulate_paste();
+                        });
+                    }
+                });
+                col.add_controller(click);
+                card.append(&col);
+
+                if clip.kind != "image" {
+                    let pop_box = gtk4::Box::builder()
+                        .orientation(gtk4::Orientation::Vertical)
+                        .spacing(2)
+                        .margin_top(6)
+                        .margin_bottom(6)
+                        .margin_start(6)
+                        .margin_end(6)
+                        .build();
+                    let pop = gtk4::Popover::builder().child(&pop_box).build();
+                    for &(mode_id, mode_label) in transforms::TRANSFORMS {
+                        let t_btn = gtk4::Button::builder().label(mode_label).css_classes(["flat"]).build();
+                        let content_t = clip.content.clone();
+                        let pop_c = pop.clone();
+                        let w_t = win_c.clone();
+                        let a_t = Rc::clone(&act_p);
+                        let entry_t = entry_c.clone();
+                        t_btn.connect_clicked(move |_| {
+                            pop_c.popdown();
+                            match transforms::transform_text(&content_t, mode_id) {
+                                Ok(out) => {
+                                    *a_t.borrow_mut() = false;
+                                    w_t.close();
+                                    storage::set_clipboard_text(&out);
+                                    if direct_paste {
+                                        std::thread::spawn(|| {
+                                            storage::simulate_paste();
+                                        });
+                                    }
+                                }
+                                Err(err) => entry_t.set_placeholder_text(Some(&err)),
+                            }
+                        });
+                        pop_box.append(&t_btn);
+                    }
+                    let adv_btn = gtk4::MenuButton::builder()
+                        .icon_name("applications-engineering-symbolic")
+                        .tooltip_text("Advanced Paste (Transform & Paste)")
+                        .popover(&pop)
+                        .css_classes(["knobu-clip-btn", "flat"])
+                        .valign(gtk4::Align::Center)
+                        .build();
+                    card.append(&adv_btn);
+                }
+
+                let pin_btn = gtk4::Button::builder()
+                    .icon_name("view-pin-symbolic")
+                    .tooltip_text(if clip.pinned { "Unpin" } else { "Pin clip" })
+                    .css_classes(if clip.pinned {
+                        ["knobu-clip-btn", "suggested-action"]
+                    } else {
+                        ["knobu-clip-btn", "flat"]
+                    })
+                    .valign(gtk4::Align::Center)
+                    .build();
+                let cid = clip.id;
+                let reb_pin = Rc::clone(&rebuild_ref);
+                pin_btn.connect_clicked(move |_| {
+                    if let Ok(db) = storage::ClipboardStorage::open(None) {
+                        let _ = db.toggle_pin(cid);
+                    }
+                    if let Some(f) = reb_pin.borrow().as_ref() {
+                        f();
+                    }
+                });
+                card.append(&pin_btn);
+
+                let del_btn = gtk4::Button::builder()
+                    .icon_name("edit-delete-symbolic")
+                    .tooltip_text("Delete clip")
+                    .css_classes(["knobu-clip-btn", "flat"])
+                    .valign(gtk4::Align::Center)
+                    .build();
+                let reb_del = Rc::clone(&rebuild_ref);
+                del_btn.connect_clicked(move |_| {
+                    if let Ok(db) = storage::ClipboardStorage::open(None) {
+                        let _ = db.delete(cid);
+                    }
+                    if let Some(f) = reb_del.borrow().as_ref() {
+                        f();
+                    }
+                });
+                card.append(&del_btn);
+
+                lb_c.append(&card);
+            }
+        });
+        *rebuild.borrow_mut() = Some(Rc::clone(&do_rebuild));
+
+        let reb_clear = Rc::clone(&do_rebuild);
+        clear_btn.connect_clicked(move |_| {
+            if let Ok(db) = storage::ClipboardStorage::open(None) {
+                let _ = db.clear_unpinned();
+            }
+            reb_clear();
+        });
+
+        let reb_search = Rc::clone(&do_rebuild);
+        entry.connect_search_changed(move |_| reb_search());
+
+        do_rebuild();
+        win.set_child(Some(&vbox));
         win.present();
         entry.grab_focus();
     });

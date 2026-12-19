@@ -1,14 +1,22 @@
-//! Clipboard SQLite storage and URL tracking-parameter cleaner.
+//! Clipboard SQLite storage, URL cleaner, system clipboard I/O, and paste simulation.
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::{DateTime, Local};
+use evdev::uinput::VirtualDevice;
+use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
 use rusqlite::{params, Connection};
 
 use crate::config::data_dir;
 
-const TRACKING_PARAMS: &[&str] = &[
+pub const TRACKING_PARAMS: &[&str] = &[
     "utm_source",
     "utm_medium",
     "utm_campaign",
@@ -29,6 +37,13 @@ const TRACKING_PARAMS: &[&str] = &[
     "ref_src",
 ];
 
+const PASSWORD_HINT_TYPES: &[&str] = &[
+    "x-kde-passwordmanagerhint",
+    "application/x-keepassxc-metadata",
+    "text/x-password",
+    "application/x-secret",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Clip {
     pub id: i64,
@@ -37,6 +52,15 @@ pub struct Clip {
     pub preview: String,
     pub timestamp: f64,
     pub pinned: bool,
+}
+
+impl Clip {
+    pub fn formatted_time(&self) -> String {
+        let secs = self.timestamp as i64;
+        DateTime::from_timestamp(secs, 0)
+            .map(|dt| dt.with_timezone(&Local).format("%-I:%M %p").to_string())
+            .unwrap_or_default()
+    }
 }
 
 pub fn clean_url(url: &str) -> String {
@@ -79,24 +103,172 @@ pub fn parse_png_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+pub fn is_sensitive_clipboard(types: &[String]) -> bool {
+    types.iter().any(|t| {
+        let lower = t.trim().to_lowercase();
+        PASSWORD_HINT_TYPES.contains(&lower.as_str())
+    })
+}
+
+pub fn get_clipboard_types() -> Vec<String> {
+    if let Ok(out) = Command::new("wl-paste").arg("--list-types").output() {
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+    }
+    if let Ok(out) = Command::new("xclip")
+        .args(["-o", "-selection", "clipboard", "-t", "TARGETS"])
+        .output()
+    {
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+pub fn get_clipboard_text() -> Option<String> {
+    for (bin, args) in [
+        ("wl-paste", &["--no-newline"][..]),
+        ("xclip", &["-o", "-selection", "clipboard"][..]),
+        ("xsel", &["--clipboard", "--output"][..]),
+    ] {
+        if let Ok(out) = Command::new(bin).args(args).output() {
+            if out.status.success() {
+                return Some(String::from_utf8_lossy(&out.stdout).to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn set_clipboard_text(text: &str) -> bool {
+    for (bin, args) in [
+        ("wl-copy", &[][..]),
+        ("xclip", &["-selection", "clipboard"][..]),
+        ("xsel", &["--clipboard", "--input"][..]),
+    ] {
+        if let Ok(mut child) = Command::new(bin)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if child.wait().map(|s| s.success()).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn get_clipboard_image() -> Option<Vec<u8>> {
+    for (bin, args) in [
+        ("wl-paste", &["--type", "image/png"][..]),
+        ("xclip", &["-o", "-selection", "clipboard", "-t", "image/png"][..]),
+    ] {
+        if let Ok(out) = Command::new(bin).args(args).output() {
+            if out.status.success() && out.stdout.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Some(out.stdout);
+            }
+        }
+    }
+    None
+}
+
+pub fn set_clipboard_image(path: &str) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    for (bin, args) in [
+        ("wl-copy", &["--type", "image/png"][..]),
+        ("xclip", &["-selection", "clipboard", "-t", "image/png"][..]),
+    ] {
+        if let Ok(mut child) = Command::new(bin)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(&bytes);
+            }
+            if child.wait().map(|s| s.success()).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Simulate `Ctrl+V` into the previously focused window via `uinput`.
+pub fn simulate_paste() -> bool {
+    thread::sleep(Duration::from_millis(120));
+    let mut keys = AttributeSet::<KeyCode>::new();
+    keys.insert(KeyCode::KEY_LEFTCTRL);
+    keys.insert(KeyCode::KEY_V);
+    let Ok(mut dev) = VirtualDevice::builder()
+        .and_then(|b| b.name("knobu-clipboard-paste").with_keys(&keys)?.build())
+    else {
+        return false;
+    };
+    thread::sleep(Duration::from_millis(30));
+    let events = [
+        InputEvent::new(EventType::KEY.0, KeyCode::KEY_LEFTCTRL.0, 1),
+        InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0),
+        InputEvent::new(EventType::KEY.0, KeyCode::KEY_V.0, 1),
+        InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0),
+        InputEvent::new(EventType::KEY.0, KeyCode::KEY_V.0, 0),
+        InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0),
+        InputEvent::new(EventType::KEY.0, KeyCode::KEY_LEFTCTRL.0, 0),
+        InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0),
+    ];
+    dev.emit(&events).is_ok()
+}
+
+pub fn content_hash(bytes: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
 pub struct ClipboardStorage {
     conn: Connection,
+    images_dir: PathBuf,
 }
 
 impl ClipboardStorage {
     pub fn open(db_path: Option<&Path>) -> rusqlite::Result<Self> {
+        let base = data_dir();
         let path: PathBuf = match db_path {
             Some(p) => p.to_path_buf(),
             None => {
-                let d = data_dir();
-                let _ = fs::create_dir_all(&d);
-                d.join("clipboard.db")
+                let _ = fs::create_dir_all(&base);
+                base.join("clipboard.db")
             }
         };
-        if let Some(parent) = path.parent() {
+        let images_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(&base)
+            .join("images");
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             let _ = fs::create_dir_all(parent);
         }
-        let conn = Connection::open(path)?;
+        let conn = Connection::open(&path)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS clips (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -108,7 +280,7 @@ impl ClipboardStorage {
             );
             CREATE INDEX IF NOT EXISTS idx_clips_ts ON clips(timestamp DESC);",
         )?;
-        Ok(Self { conn })
+        Ok(Self { conn, images_dir })
     }
 
     pub fn add_clip(&self, content: &str, kind: &str, max_items: usize) -> rusqlite::Result<Option<Clip>> {
@@ -147,6 +319,51 @@ impl ClipboardStorage {
             id,
             kind: kind.to_string(),
             content: content.to_string(),
+            preview,
+            timestamp: ts,
+            pinned: false,
+        }))
+    }
+
+    pub fn add_image_clip(&self, image_bytes: &[u8], max_items: usize) -> rusqlite::Result<Option<Clip>> {
+        if image_bytes.is_empty() {
+            return Ok(None);
+        }
+        let _ = fs::create_dir_all(&self.images_dir);
+        let hash = content_hash(image_bytes);
+        let file_path = self.images_dir.join(format!("clip_{hash:016x}.png"));
+        if !file_path.exists() {
+            let _ = fs::write(&file_path, image_bytes);
+        }
+        let path_str = file_path.to_string_lossy().to_string();
+        let preview = match parse_png_dimensions(image_bytes) {
+            Some((w, h)) => format!("Image ({w}×{h})"),
+            None => "Image (PNG)".to_string(),
+        };
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
+
+        self.conn.execute(
+            "DELETE FROM clips WHERE kind = 'image' AND content = ?1 AND pinned = 0",
+            params![path_str],
+        )?;
+        self.conn.execute(
+            "INSERT INTO clips (kind, content, preview, timestamp, pinned) VALUES ('image', ?1, ?2, ?3, 0)",
+            params![path_str, preview, ts],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "DELETE FROM clips WHERE pinned = 0 AND id NOT IN (
+                SELECT id FROM clips WHERE pinned = 0 ORDER BY timestamp DESC LIMIT ?1
+            )",
+            params![max_items as i64],
+        )?;
+        Ok(Some(Clip {
+            id,
+            kind: "image".to_string(),
+            content: path_str,
             preview,
             timestamp: ts,
             pinned: false,
@@ -204,7 +421,15 @@ mod tests {
             clean_url("https://example.com/p?id=1&utm_source=x&fbclid=abc#top"),
             "https://example.com/p?id=1#top"
         );
+        assert_eq!(clean_url("https://example.com/?utm_campaign=z&gclid=1"), "https://example.com/");
         assert_eq!(clean_url("not a url"), "not a url");
+    }
+
+    #[test]
+    fn detects_password_manager_hints() {
+        assert!(is_sensitive_clipboard(&["text/plain".into(), "x-kde-passwordManagerHint".into()]));
+        assert!(is_sensitive_clipboard(&["application/x-keepassxc-metadata".into()]));
+        assert!(!is_sensitive_clipboard(&["text/plain".into(), "text/html".into()]));
     }
 
     #[test]

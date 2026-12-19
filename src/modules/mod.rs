@@ -39,12 +39,17 @@ fn build_sound(settings: &Table) -> Option<Box<dyn KnobuModule>> {
     Some(Box::new(sound::SoundSuiteModule::from_settings(settings)))
 }
 
+fn build_clipboard(settings: &Table) -> Option<Box<dyn KnobuModule>> {
+    Some(Box::new(clipboard::ClipboardModule::from_settings(settings)))
+}
+
 pub fn daemon_factories() -> Vec<(&'static str, Table, ModuleFactory)> {
     vec![
         ("awake", awake::defaults(), build_awake),
         ("touchpad", touchpad::defaults(), build_touchpad),
         ("sysmon", sysmon::defaults(), build_sysmon),
         ("sound", sound::defaults(), build_sound),
+        ("clipboard", clipboard::defaults(), build_clipboard),
         ("hotkeys", hotkeys::defaults(), build_hotkeys),
     ]
 }

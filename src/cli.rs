@@ -840,8 +840,7 @@ pub fn run() -> i32 {
             }
         }
         Command::ExtractText => {
-            use std::io::Write;
-            use std::process::{Command as Proc, Stdio};
+            use std::process::Command as Proc;
             let tmp = std::env::temp_dir().join(format!("knobu-ocr-{}.png", std::process::id()));
             let ok_cap = Proc::new("grim").arg(&tmp).status().map(|s| s.success()).unwrap_or(false);
             if !ok_cap {
@@ -859,16 +858,7 @@ pub fn run() -> i32 {
                 return 1;
             }
             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            for (bin, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..])] {
-                if let Ok(mut child) = Proc::new(bin).args(args).stdin(Stdio::piped()).spawn() {
-                    if let Some(mut stdin) = child.stdin.take() {
-                        let _ = stdin.write_all(text.as_bytes());
-                    }
-                    if child.wait().map(|s| s.success()).unwrap_or(false) {
-                        break;
-                    }
-                }
-            }
+            crate::modules::clipboard::storage::set_clipboard_text(&text);
             println!("{text}");
             0
         }
@@ -880,47 +870,17 @@ pub fn run() -> i32 {
             0
         }
         Command::PastePlain => {
-            use std::io::Write;
-            use std::process::{Command as Proc, Stdio};
-            let raw = Proc::new("wl-paste")
-                .arg("--no-newline")
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .or_else(|| {
-                    Proc::new("xclip")
-                        .args(["-o", "-selection", "clipboard"])
-                        .output()
-                        .ok()
-                        .filter(|o| o.status.success())
-                })
-                .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
-            let Some(text) = raw else {
-                eprintln!("No clipboard text found (requires wl-paste or xclip).");
+            use crate::modules::clipboard::{storage, transforms};
+            let Some(text) = storage::get_clipboard_text() else {
+                eprintln!("No clipboard text found (requires wl-paste, xclip, or xsel).");
                 return 1;
             };
-            let plain = crate::modules::clipboard::transforms::strip_html(&text);
-            let mut copied = false;
-            for (bin, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..])] {
-                if let Ok(mut child) = Proc::new(bin)
-                    .args(args)
-                    .stdin(Stdio::piped())
-                    .spawn()
-                {
-                    if let Some(mut stdin) = child.stdin.take() {
-                        let _ = stdin.write_all(plain.as_bytes());
-                    }
-                    if child.wait().map(|s| s.success()).unwrap_or(false) {
-                        copied = true;
-                        break;
-                    }
-                }
-            }
-            if copied {
+            let plain = transforms::strip_html(&text);
+            if storage::set_clipboard_text(&plain) {
                 println!("Copied plain text to clipboard.");
                 0
             } else {
-                eprintln!("Failed to write plain text to clipboard (requires wl-copy or xclip).");
+                eprintln!("Failed to write plain text to clipboard (requires wl-copy, xclip, or xsel).");
                 1
             }
         }
