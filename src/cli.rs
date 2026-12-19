@@ -567,6 +567,9 @@ pub fn run() -> i32 {
         }
         Command::MicMute => match crate::modules::sound::toggle_mic_mute() {
             Ok(msg) => {
+                let _ = std::process::Command::new("notify-send")
+                    .args(["-a", "Knobu", "-t", "2000", "Microphone", &msg])
+                    .output();
                 println!("{msg}");
                 0
             }
@@ -577,10 +580,16 @@ pub fn run() -> i32 {
         },
         Command::AudioSwitch => match crate::modules::sound::cycle_output_sink() {
             Ok(msg) => {
+                let _ = std::process::Command::new("notify-send")
+                    .args(["-a", "Knobu", "-t", "2000", "Audio Output", &msg])
+                    .output();
                 println!("{msg}");
                 0
             }
             Err(err) => {
+                let _ = std::process::Command::new("notify-send")
+                    .args(["-a", "Knobu", "-t", "2000", "Audio Output", &err])
+                    .output();
                 eprintln!("{err}");
                 1
             }

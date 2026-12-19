@@ -905,23 +905,147 @@ fn build_module_page(id: &str, dots: Rc<RefCell<HashMap<String, gtk4::Box>>>) ->
             page.add(&r);
         }
         "sound" => {
-            let g = adw::PreferencesGroup::builder().title("Shortcuts & Protection").build();
+            use crate::modules::sound;
+            let g = adw::PreferencesGroup::builder()
+                .title("Microphone and Output Controls")
+                .description("Global microphone mute, output device switcher, and hearing protection.")
+                .build();
             g.add(&entry_row(id, "mic_mute_hotkey", "Global Mic Mute Shortcut", "super+shift+a"));
-            g.add(&entry_row(id, "switch_output_hotkey", "Output Device Switch Shortcut", "super+shift+o"));
-            g.add(&switch_row(id, "auto_lower_on_disconnect", "Lower Speaker Volume on Disconnect", "Protect hearing when headphones unplug", true));
-            g.add(&spin_row(id, "safe_speaker_volume", "Safe Speaker Volume (%)", "Target level on disconnect", 5.0, 100.0, 5.0, 0, 35.0));
-            g.add(&switch_row(id, "block_bt_music_autostart", "Block Bluetooth Music Autostart", "Prevent unintended media launches", false));
+            g.add(&entry_row(id, "switch_output_hotkey", "Switch Output Device Shortcut", "super+shift+o"));
+            g.add(&switch_row(id, "auto_lower_on_disconnect", "Headphone Disconnect Safety", "Automatically lower speaker volume when Bluetooth/wired headphones disconnect", true));
+            g.add(&spin_row(id, "safe_speaker_volume", "Safe Speaker Volume (%)", "Target volume percentage when switching back to speakers", 5.0, 80.0, 5.0, 0, 35.0));
+            g.add(&switch_row(id, "block_bt_music_autostart", "Music App Blocker", "Prevent unintended media player launches on Bluetooth reconnect", false));
+
+            let (_mic_vol, mic_muted) = sound::get_mic_status();
+            let mic_row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title("Microphone Status")
+                .subtitle(if mic_muted { "Muted" } else { "Active (Live)" })
+                .build();
+            let mic_btn = gtk4::Button::builder()
+                .label("Toggle Mic Mute")
+                .valign(gtk4::Align::Center)
+                .css_classes(["pill"])
+                .build();
+            let mic_row_c = mic_row.clone();
+            mic_btn.connect_clicked(move |_| {
+                let msg = sound::toggle_mic_mute().unwrap_or_else(|e| e);
+                mic_row_c.set_subtitle(&msg);
+            });
+            mic_row.add_suffix(&mic_btn);
+            g.add(&mic_row);
             page.add(&g);
-            let d = adw::PreferencesGroup::builder().title("Audio Devices & Streams").build();
-            let (sinks, _sources, streams) = crate::modules::sound::list_audio_state();
-            for s in sinks {
-                let mark = if s.is_default { " · Default" } else { "" };
-                d.add(&adw::ActionRow::builder().title(&s.name).subtitle(&format!("{}%{mark}", s.volume)).build());
+
+            let (sinks, _sources, _streams) = sound::list_audio_state();
+            if !sinks.is_empty() {
+                let sink_group = adw::PreferencesGroup::builder().title("Output Devices").build();
+                let names: Vec<&str> = sinks.iter().map(|s| s.name.as_str()).collect();
+                let model = gtk4::StringList::new(&names);
+                let def_idx = sinks.iter().position(|s| s.is_default).unwrap_or(0) as u32;
+                let sink_ids: Rc<Vec<i32>> = Rc::new(sinks.iter().map(|s| s.id).collect());
+                let sel = adw::ComboRow::builder()
+                    .use_markup(false)
+                    .title("Default Output Sink")
+                    .model(&model)
+                    .selected(def_idx)
+                    .build();
+                let sink_ids_c = Rc::clone(&sink_ids);
+                sel.connect_selected_notify(move |r| {
+                    if let Some(&sid) = sink_ids_c.get(r.selected() as usize) {
+                        let _ = sound::set_default_sink(sid);
+                    }
+                });
+                sink_group.add(&sel);
+                page.add(&sink_group);
             }
-            for st in streams {
-                d.add(&adw::ActionRow::builder().title(&st.app_name).subtitle(&format!("Stream · {}%", st.volume)).build());
-            }
-            page.add(&d);
+
+            let mixer_group = adw::PreferencesGroup::builder()
+                .title("Per-App Volume Mixer (up to 150%)")
+                .description("Independent volume sliders and mute toggles for active playback streams.")
+                .build();
+            let mixer_rows: Rc<RefCell<Vec<gtk4::Widget>>> = Rc::new(RefCell::new(Vec::new()));
+            let rebuild_mixer: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+            let mixer_group_c = mixer_group.clone();
+            let mixer_rows_c = Rc::clone(&mixer_rows);
+            let rebuild_ref = Rc::clone(&rebuild_mixer);
+            let do_rebuild: Rc<dyn Fn()> = Rc::new(move || {
+                for w in mixer_rows_c.borrow_mut().drain(..) {
+                    mixer_group_c.remove(&w);
+                }
+                let (_, _, cur_streams) = sound::list_audio_state();
+                if cur_streams.is_empty() {
+                    let empty = adw::ActionRow::builder()
+                        .use_markup(false)
+                        .title("No active application audio streams")
+                        .subtitle("Play audio in a browser or media app, then refresh")
+                        .build();
+                    mixer_group_c.add(&empty);
+                    mixer_rows_c.borrow_mut().push(empty.upcast());
+                    return;
+                }
+                for st in cur_streams {
+                    let sub = if st.muted {
+                        format!("{}% (Muted)", st.volume)
+                    } else {
+                        format!("{}%", st.volume)
+                    };
+                    let row = adw::ActionRow::builder()
+                        .use_markup(false)
+                        .title(&st.app_name)
+                        .subtitle(&sub)
+                        .build();
+                    let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 150.0, 5.0);
+                    scale.set_value(st.volume as f64);
+                    scale.set_size_request(180, -1);
+                    scale.set_valign(gtk4::Align::Center);
+                    let sid = st.id;
+                    let row_c = row.clone();
+                    scale.connect_value_changed(move |sc| {
+                        let val = sc.value().round() as i32;
+                        let _ = sound::set_stream_volume(sid, val);
+                        row_c.set_subtitle(&format!("{val}%"));
+                    });
+                    let mute_b = gtk4::Button::builder()
+                        .icon_name(if st.muted {
+                            "audio-volume-muted-symbolic"
+                        } else {
+                            "audio-volume-high-symbolic"
+                        })
+                        .tooltip_text("Toggle mute")
+                        .valign(gtk4::Align::Center)
+                        .css_classes(["flat"])
+                        .build();
+                    let rebuild_inner = Rc::clone(&rebuild_ref);
+                    mute_b.connect_clicked(move |_| {
+                        let _ = sound::toggle_stream_mute(sid);
+                        if let Some(f) = rebuild_inner.borrow().as_ref() {
+                            f();
+                        }
+                    });
+                    row.add_suffix(&scale);
+                    row.add_suffix(&mute_b);
+                    mixer_group_c.add(&row);
+                    mixer_rows_c.borrow_mut().push(row.upcast());
+                }
+            });
+            *rebuild_mixer.borrow_mut() = Some(Rc::clone(&do_rebuild));
+
+            let ref_row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title("Active Streams")
+                .subtitle("Refresh PipeWire application streams")
+                .build();
+            let ref_b = gtk4::Button::builder()
+                .icon_name("view-refresh-symbolic")
+                .valign(gtk4::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            let do_rebuild_c = Rc::clone(&do_rebuild);
+            ref_b.connect_clicked(move |_| do_rebuild_c());
+            ref_row.add_suffix(&ref_b);
+            mixer_group.add(&ref_row);
+            do_rebuild();
+            page.add(&mixer_group);
         }
         "windows" => {
             let g = adw::PreferencesGroup::builder().title("Shortcuts & Grid").build();
