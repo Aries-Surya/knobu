@@ -877,7 +877,8 @@ pub fn run() -> i32 {
             };
             let plain = transforms::strip_html(&text);
             if storage::set_clipboard_text(&plain) {
-                println!("Copied plain text to clipboard.");
+                storage::simulate_paste();
+                println!("Pasted plain text.");
                 0
             } else {
                 eprintln!("Failed to write plain text to clipboard (requires wl-copy, xclip, or xsel).");

@@ -851,7 +851,7 @@ fn build_module_page(id: &str, dots: Rc<RefCell<HashMap<String, gtk4::Box>>>) ->
         "clipboard" => {
             let g = adw::PreferencesGroup::builder().title("Shortcuts & Behaviour").build();
             g.add(&entry_row(id, "hotkey", "Clipboard History Shortcut", "super+v"));
-            g.add(&entry_row(id, "plain_hotkey", "Paste Plain Shortcut", ""));
+            g.add(&entry_row(id, "plain_hotkey", "Paste Plain Shortcut", "super+shift+v"));
             g.add(&switch_row(id, "clean_urls", "Clean Tracking URLs", "Strip utm_*, fbclid, gclid, si, igshid", true));
             g.add(&switch_row(id, "strip_whitespace", "Trim Whitespace", "Strip leading/trailing spaces on copy", true));
             g.add(&switch_row(id, "ignore_passwords", "Ignore Password Managers", "Skip secret clipboard hints", true));

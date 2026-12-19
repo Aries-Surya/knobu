@@ -22,7 +22,7 @@ pub fn defaults() -> Table {
     t.insert("enabled".into(), TomlValue::Boolean(true));
     t.insert("bypass".into(), TomlValue::Boolean(false));
     t.insert("hotkey".into(), TomlValue::String("super+v".into()));
-    t.insert("plain_hotkey".into(), TomlValue::String(String::new()));
+    t.insert("plain_hotkey".into(), TomlValue::String("super+shift+v".into()));
     t.insert("clean_urls".into(), TomlValue::Boolean(true));
     t.insert("strip_whitespace".into(), TomlValue::Boolean(true));
     t.insert("ignore_passwords".into(), TomlValue::Boolean(true));

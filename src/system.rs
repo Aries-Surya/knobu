@@ -27,9 +27,14 @@ pub fn find_touchpads() -> Vec<(PathBuf, Device)> {
 }
 
 /// Discover Linux keyboard devices (capable of reporting standard alpha + Enter keys).
+/// Skips Knobu's own virtual `uinput` keyboards to avoid feedback loops.
 pub fn find_keyboards() -> Vec<(PathBuf, Device)> {
     evdev::enumerate()
         .filter(|(_, dev)| {
+            let name = dev.name().unwrap_or("");
+            if name.starts_with("knobu-") {
+                return false;
+            }
             dev.supported_keys()
                 .map(|k| k.contains(KeyCode::KEY_A) && k.contains(KeyCode::KEY_ENTER))
                 .unwrap_or(false)
