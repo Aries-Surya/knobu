@@ -27,6 +27,7 @@ chrono = "0.4"
 regex = "1"
 base64 = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
+evdev = "0.13"
 libc = "0.2"
 gtk4 = { version = "0.9", optional = true }
 libadwaita = { version = "0.7", package = "libadwaita", features = ["v1_5"], optional = true }

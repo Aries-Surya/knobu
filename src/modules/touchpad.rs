@@ -1,6 +1,156 @@
 //! Multi-finger drag, swipe and tap gesture recognition (evdev-independent).
 
 use std::collections::HashMap;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use evdev::{AbsoluteAxisCode, EventSummary, SynchronizationCode};
+use toml::{Table, Value as TomlValue};
+
+use crate::config;
+use crate::daemon::KnobuModule;
+use crate::system;
+
+pub fn defaults() -> Table {
+    let mut t = Table::new();
+    t.insert("enabled".into(), TomlValue::Boolean(true));
+    t.insert("bypass".into(), TomlValue::Boolean(false));
+    t.insert("fingers".into(), TomlValue::Integer(3));
+    t
+}
+
+pub struct TouchpadModule {
+    fingers: usize,
+}
+
+impl TouchpadModule {
+    pub fn from_settings(settings: &Table) -> Self {
+        Self {
+            fingers: config::get_i64(settings, "fingers", 3).clamp(3, 4) as usize,
+        }
+    }
+}
+
+fn wpctl_volume_step(delta_mm: f64) {
+    let arg = if delta_mm > 0.0 { "2%+" } else { "2%-" };
+    let _ = Command::new("wpctl")
+        .args(["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", arg])
+        .output();
+}
+
+fn wpctl_toggle_mute() {
+    let _ = Command::new("wpctl")
+        .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+        .output();
+}
+
+impl KnobuModule for TouchpadModule {
+    fn id(&self) -> &'static str {
+        "touchpad"
+    }
+
+    fn run(&self, stop: Arc<AtomicBool>) {
+        let Some((path, mut dev)) = system::find_touchpads().into_iter().next() else {
+            tracing::warn!(module = "touchpad", "no touchpad found (check input group permissions)");
+            return;
+        };
+        if let Err(err) = system::set_nonblocking(&dev) {
+            tracing::warn!(module = "touchpad", error = %err, "failed to set non-blocking mode");
+            return;
+        }
+        let upm = |axis: AbsoluteAxisCode| -> f64 {
+            dev.get_abs_state()
+                .ok()
+                .and_then(|states| {
+                    states
+                        .iter()
+                        .nth(axis.0 as usize)
+                        .map(|info| info.resolution as f64)
+                })
+                .filter(|&r| r > 0.0)
+                .unwrap_or(10.0)
+        };
+        let upm_x = upm(AbsoluteAxisCode::ABS_MT_POSITION_X);
+        let upm_y = upm(AbsoluteAxisCode::ABS_MT_POSITION_Y);
+
+        tracing::info!(
+            module = "touchpad",
+            device = %path.display(),
+            fingers = self.fingers,
+            "listening for touchpad gestures"
+        );
+
+        let cfg = GestureConfig {
+            drag_fingers: vec![self.fingers],
+            min_tap_fingers: self.fingers,
+            ..Default::default()
+        };
+        let mut rec = GestureRecognizer::new(cfg, upm_x, upm_y);
+        let mut slot: i32 = 0;
+        let mut active_slots: HashMap<i32, (i32, i32)> = HashMap::new();
+        let mut last_travel_mm: f64 = 0.0;
+        let t0 = Instant::now();
+
+        while !stop.load(Ordering::SeqCst) {
+            match dev.fetch_events() {
+                Ok(events) => {
+                    for ev in events {
+                        match ev.destructure() {
+                            EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => {
+                                slot = v;
+                            }
+                            EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) => {
+                                if v < 0 {
+                                    active_slots.remove(&slot);
+                                } else {
+                                    active_slots.entry(slot).or_insert((0, 0));
+                                }
+                            }
+                            EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) => {
+                                active_slots.entry(slot).or_insert((0, 0)).0 = v;
+                            }
+                            EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) => {
+                                active_slots.entry(slot).or_insert((0, 0)).1 = v;
+                            }
+                            EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) => {
+                                let xs: HashMap<i32, i32> =
+                                    active_slots.iter().map(|(&s, &(x, _))| (s, x)).collect();
+                                let ys: HashMap<i32, i32> =
+                                    active_slots.iter().map(|(&s, &(_, y))| (s, y)).collect();
+                                let now_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                                for ge in rec.frame(active_slots.len(), &xs, &ys, now_ms) {
+                                    match ge {
+                                        GestureEvent::DragStart { .. } => last_travel_mm = 0.0,
+                                        GestureEvent::Drag { travel_mm, .. } => {
+                                            let delta = travel_mm - last_travel_mm;
+                                            if delta.abs() >= 2.0 {
+                                                wpctl_volume_step(delta);
+                                                last_travel_mm = travel_mm;
+                                            }
+                                        }
+                                        GestureEvent::Tap { .. } => wpctl_toggle_mute(),
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => {
+                    tracing::warn!(module = "touchpad", error = %err, "touchpad read error");
+                    break;
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum GestureEvent {

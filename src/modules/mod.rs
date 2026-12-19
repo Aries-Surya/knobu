@@ -22,6 +22,13 @@ fn build_awake(settings: &Table) -> Option<Box<dyn KnobuModule>> {
     Some(Box::new(awake::AwakeModule::from_settings(settings)))
 }
 
+fn build_touchpad(settings: &Table) -> Option<Box<dyn KnobuModule>> {
+    Some(Box::new(touchpad::TouchpadModule::from_settings(settings)))
+}
+
 pub fn daemon_factories() -> Vec<(&'static str, Table, ModuleFactory)> {
-    vec![("awake", awake::defaults(), build_awake)]
+    vec![
+        ("awake", awake::defaults(), build_awake),
+        ("touchpad", touchpad::defaults(), build_touchpad),
+    ]
 }
