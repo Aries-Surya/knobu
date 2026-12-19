@@ -143,8 +143,13 @@ fn page_entries() -> Vec<PageEntry> {
 fn apply_style() {
     let Some(display) = gdk::Display::default() else { return };
     let theme = gtk4::IconTheme::for_display(&display);
-    for dir in ["data/icons/ui", "/usr/share/knobu/icons"] {
-        if Path::new(dir).is_dir() {
+    let user_icons = crate::config::data_dir().join("icons");
+    for dir in [
+        Path::new("data/icons/ui"),
+        user_icons.as_path(),
+        Path::new("/usr/share/knobu/icons"),
+    ] {
+        if dir.is_dir() {
             theme.add_search_path(dir);
         }
     }
