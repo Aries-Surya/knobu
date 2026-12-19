@@ -89,6 +89,30 @@ flowbox.module-grid > flowboxchild:focus-visible .module-card {
   margin: 14px 18px 4px 18px;
 }
 .sidebar-footer { padding: 10px 18px 14px 18px; font-size: 0.9em; }
+
+.sysmon-card {
+  padding: 16px 18px 14px 18px;
+  border-radius: 14px;
+}
+.sysmon-value {
+  font-size: 1.35em;
+  font-weight: 800;
+  font-feature-settings: "tnum";
+}
+.sysmon-chart {
+  border-radius: 10px;
+  background-color: alpha(@window_fg_color, 0.035);
+  border: 1px solid alpha(@window_fg_color, 0.08);
+}
+.sysmon-dot {
+  min-width: 9px;
+  min-height: 9px;
+  border-radius: 999px;
+}
+.sysmon-dot.cpu { background-color: #3584e4; }
+.sysmon-dot.mem { background-color: #9141ac; }
+.sysmon-dot.disk { background-color: #e68f24; }
+.sysmon-dot.net { background-color: #2ec27e; }
 "#;
 
 #[derive(Clone, Copy)]
@@ -916,72 +940,98 @@ fn build_live_sysmon_group() -> adw::PreferencesGroup {
 
     fn make_graph_card(
         title: &str,
+        dot_class: &str,
         color: (f64, f64, f64),
         history: Rc<RefCell<VecDeque<f64>>>,
         auto_scale: bool,
     ) -> (gtk4::Box, gtk4::Label, gtk4::Label, gtk4::DrawingArea) {
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
+            .spacing(8)
             .hexpand(true)
-            .css_classes(["card", "module-card"])
+            .css_classes(["card", "sysmon-card"])
             .build();
-        let top = gtk4::Box::builder().spacing(8).build();
-        top.append(&gtk4::Label::builder().label(title).xalign(0.0).hexpand(true).css_classes(["heading"]).build());
-        let val_lbl = gtk4::Label::builder().label("—").css_classes(["title-4"]).build();
-        top.append(&val_lbl);
-        card.append(&top);
 
-        let sub_lbl = gtk4::Label::builder().label("").xalign(0.0).css_classes(["dim-label", "caption"]).build();
-        card.append(&sub_lbl);
+        // Header row: colored indicator + title left, tabular metric value right
+        let header = gtk4::Box::builder().spacing(8).valign(gtk4::Align::Center).build();
+        let title_bx = gtk4::Box::builder().spacing(8).hexpand(true).valign(gtk4::Align::Center).build();
+        title_bx.append(
+            &gtk4::Box::builder()
+                .css_classes(["sysmon-dot", dot_class])
+                .valign(gtk4::Align::Center)
+                .build(),
+        );
+        title_bx.append(
+            &gtk4::Label::builder()
+                .label(title)
+                .xalign(0.0)
+                .css_classes(["heading"])
+                .build(),
+        );
+        header.append(&title_bx);
 
+        let val_lbl = gtk4::Label::builder()
+            .label("—")
+            .xalign(1.0)
+            .width_chars(9)
+            .css_classes(["sysmon-value"])
+            .build();
+        header.append(&val_lbl);
+        card.append(&header);
+
+        // Rounded chart container with clipped Cairo sparkline
         let area = gtk4::DrawingArea::builder()
-            .content_height(92)
+            .content_height(104)
             .hexpand(true)
+            .css_classes(["sysmon-chart"])
             .build();
         area.set_draw_func(move |_a, cr, width, height| {
             let w = width as f64;
             let h = height as f64;
+            let pad = 6.0;
+            let inner_h = (h - 2.0 * pad).max(1.0);
             let data = history.borrow();
 
-            // Subtle horizontal grid lines
-            cr.set_source_rgba(0.5, 0.5, 0.5, 0.16);
+            // Subtle dashed horizontal grid lines at 25%, 50%, 75%
+            cr.set_source_rgba(0.5, 0.5, 0.5, 0.18);
             cr.set_line_width(1.0);
+            cr.set_dash(&[3.0, 4.0], 0.0);
             for i in 1..4 {
-                let y = h * (i as f64) / 4.0;
+                let y = pad + inner_h * (i as f64) / 4.0;
                 cr.move_to(0.0, y);
                 cr.line_to(w, y);
                 let _ = cr.stroke();
             }
+            cr.set_dash(&[], 0.0);
 
             if data.len() < 2 {
                 return;
             }
             let max_val = if auto_scale {
-                data.iter().copied().fold(10.0_f64, f64::max)
+                data.iter().copied().fold(10.0_f64, f64::max) * 1.15
             } else {
                 100.0
             };
             let step = w / ((SAMPLES - 1) as f64);
             let offset = (SAMPLES.saturating_sub(data.len())) as f64 * step;
 
-            // Filled area under curve
+            // Soft filled area
             cr.move_to(offset, h);
             for (i, &v) in data.iter().enumerate() {
                 let x = offset + (i as f64) * step;
-                let y = h - (v / max_val).clamp(0.0, 1.0) * (h - 4.0) - 2.0;
+                let y = pad + inner_h * (1.0 - (v / max_val).clamp(0.0, 1.0));
                 cr.line_to(x, y);
             }
             let last_x = offset + ((data.len() - 1) as f64) * step;
             cr.line_to(last_x, h);
             cr.close_path();
-            cr.set_source_rgba(color.0, color.1, color.2, 0.20);
+            cr.set_source_rgba(color.0, color.1, color.2, 0.18);
             let _ = cr.fill();
 
-            // Stroke line
+            // Crisp line stroke
             for (i, &v) in data.iter().enumerate() {
                 let x = offset + (i as f64) * step;
-                let y = h - (v / max_val).clamp(0.0, 1.0) * (h - 4.0) - 2.0;
+                let y = pad + inner_h * (1.0 - (v / max_val).clamp(0.0, 1.0));
                 if i == 0 {
                     cr.move_to(x, y);
                 } else {
@@ -991,8 +1041,25 @@ fn build_live_sysmon_group() -> adw::PreferencesGroup {
             cr.set_source_rgba(color.0, color.1, color.2, 0.95);
             cr.set_line_width(2.0);
             let _ = cr.stroke();
+
+            // Live endpoint dot
+            if let Some(&last_v) = data.back() {
+                let ly = pad + inner_h * (1.0 - (last_v / max_val).clamp(0.0, 1.0));
+                cr.arc((last_x - 2.0).max(2.0), ly, 3.0, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(color.0, color.1, color.2, 1.0);
+                let _ = cr.fill();
+            }
         });
         card.append(&area);
+
+        // Footer detail row cleanly aligned below chart
+        let sub_lbl = gtk4::Label::builder()
+            .label("Sampling…")
+            .xalign(0.0)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        card.append(&sub_lbl);
+
         (card, val_lbl, sub_lbl, area)
     }
 
@@ -1001,14 +1068,15 @@ fn build_live_sysmon_group() -> adw::PreferencesGroup {
     let disk_hist = Rc::new(RefCell::new(VecDeque::<f64>::with_capacity(SAMPLES)));
     let net_hist = Rc::new(RefCell::new(VecDeque::<f64>::with_capacity(SAMPLES)));
 
-    let (cpu_card, cpu_val, cpu_sub, cpu_area) = make_graph_card("CPU", (0.21, 0.52, 0.89), cpu_hist.clone(), false);
-    let (mem_card, mem_val, mem_sub, mem_area) = make_graph_card("Memory", (0.57, 0.25, 0.67), mem_hist.clone(), false);
-    let (disk_card, disk_val, disk_sub, disk_area) = make_graph_card("Disk (/)", (0.90, 0.56, 0.14), disk_hist.clone(), false);
-    let (net_card, net_val, net_sub, net_area) = make_graph_card("Network", (0.18, 0.76, 0.49), net_hist.clone(), true);
+    let (cpu_card, cpu_val, cpu_sub, cpu_area) = make_graph_card("CPU", "cpu", (0.21, 0.52, 0.89), cpu_hist.clone(), false);
+    let (mem_card, mem_val, mem_sub, mem_area) = make_graph_card("Memory", "mem", (0.57, 0.25, 0.67), mem_hist.clone(), false);
+    let (disk_card, disk_val, disk_sub, disk_area) = make_graph_card("Disk (/)", "disk", (0.90, 0.56, 0.14), disk_hist.clone(), false);
+    let (net_card, net_val, net_sub, net_area) = make_graph_card("Network", "net", (0.18, 0.76, 0.49), net_hist.clone(), true);
 
     let grid = gtk4::Grid::builder()
         .row_spacing(12)
         .column_spacing(12)
+        .margin_bottom(12)
         .row_homogeneous(true)
         .column_homogeneous(true)
         .build();
