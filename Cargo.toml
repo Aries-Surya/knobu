@@ -11,7 +11,7 @@ name = "knobu"
 path = "src/main.rs"
 
 [features]
-default = ["gui"]
+default = ["gui", "tray"]
 gui = ["dep:gtk4", "dep:libadwaita"]
 tray = ["dep:ksni"]
 
@@ -30,7 +30,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 libc = "0.2"
 gtk4 = { version = "0.9", optional = true }
 libadwaita = { version = "0.7", package = "libadwaita", features = ["v1_5"], optional = true }
-ksni = { version = "0.2", optional = true }
+ksni = { version = "0.3", features = ["blocking"], optional = true }
 
 [profile.release]
 lto = true

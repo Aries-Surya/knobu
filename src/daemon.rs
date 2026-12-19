@@ -145,6 +145,8 @@ impl Daemon {
 }
 
 pub fn run_default() {
+    #[cfg(feature = "tray")]
+    crate::tray::spawn();
     let mut daemon = Daemon::new(crate::modules::daemon_factories());
     daemon.run();
 }

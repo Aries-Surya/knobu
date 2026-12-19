@@ -9,5 +9,7 @@ pub mod daemon;
 pub mod modules;
 pub mod service;
 pub mod system;
+#[cfg(feature = "tray")]
+pub mod tray;
 #[cfg(feature = "gui")]
 pub mod ui;

@@ -269,5 +269,6 @@ Knobu is evolving into the definitive Linux desktop companion, bringing together
   - Remaining: live `evdev`/`uinput` grab loops, `zbus` D-Bus monitors, full `commandbar` app/emoji/window providers, TLS HTTP client for Gist push/pull & SSL cert inspection, `system_prefs`, and removing `src/knobu/*.py`.
 - [~] **Desktop UI**:
   - `gtk4-rs` + `libadwaita` (`v1_5`) native app (`src/ui.rs`) with 8 wired windows: Settings (`Dashboard`, `Modules`, `System Monitor`, `DevOps & Ports`, `About`), **Command Bar**, **Clipboard History**, **Notification Center**, **FancyZones**, **Shortcut Guide**, **Cleaning Mode**, and **Quick Accent** — zero warnings.
-  - Remaining: `ksni` system tray, pixel overlays (Screen Ruler, Color Picker, Text Extractor, ZoomIt), live `evdev`/`uinput`/`zbus` loops, and retiring `src/knobu/*.py` once full parity is verified.
+  - Native `ksni 0.3` (pure-Rust `zbus`) system tray (`src/tray.rs`) wired into the daemon with live Network/IP, AWS profile, Master Bypass toggle, Awake submenu, and quick launchers.
+  - Remaining: pixel overlays (Screen Ruler, Color Picker, Text Extractor, ZoomIt), live `evdev`/`uinput` grab loops, and retiring `src/knobu/*.py` once full parity is verified.
 
