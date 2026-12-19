@@ -312,6 +312,12 @@ impl KnobuModule for HotkeysModule {
                                     if b.exclusive && grabbed[i] {
                                         consumed.insert(code);
                                         swallow = true;
+                                        if super_key {
+                                            forward.push(InputEvent::new(evdev::EventType::KEY.0, KeyCode::KEY_F24.0, 1));
+                                            forward.push(InputEvent::new(evdev::EventType::SYNCHRONIZATION.0, 0, 0));
+                                            forward.push(InputEvent::new(evdev::EventType::KEY.0, KeyCode::KEY_F24.0, 0));
+                                            forward.push(InputEvent::new(evdev::EventType::SYNCHRONIZATION.0, 0, 0));
+                                        }
                                     }
                                 }
                             }
