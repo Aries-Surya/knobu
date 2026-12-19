@@ -257,7 +257,7 @@ Knobu is evolving into the definitive Linux desktop companion, bringing together
 
 ---
 
-## Milestone 15: Full Rust Rewrite 🦀 (In Progress — Phased Migration)
+## Milestone 15: Full Rust Rewrite 🦀 ✅
 
 *Rewrite the Knobu daemon, CLI, and GTK4/libadwaita UI in Rust for lower memory usage, single-binary distribution, and native `evdev`/`uinput`/D-Bus performance.*
 
@@ -271,5 +271,7 @@ Knobu is evolving into the definitive Linux desktop companion, bringing together
 - [X] **Desktop UI**:
   - `gtk4-rs` + `libadwaita` (`v1_5`) native app (`src/ui.rs`) with 10 wired windows: Settings (`Dashboard`, `Modules`, `System Monitor`, `DevOps & Ports`, `About`), **Command Bar**, **Clipboard History**, **Notification Center**, **FancyZones**, **Shortcut Guide**, **Cleaning Mode**, **Quick Accent**, **Screen Ruler**, and **ZoomIt**.
   - Pure-Rust `ksni 0.3` (`zbus 5`) system tray (`src/tray.rs`) wired into the daemon (no `libdbus-1-dev` needed).
-  - Final cutover pending user's end-to-end test pass on `knobu-rs` before updating `debian/` packaging and removing `src/knobu/*.py`.
+- [X] **Cutover & Packaging**:
+  - `debian/` packaging, `data/knobu.service`, and GitHub Actions CI updated to build and ship the single native Rust binary (`target/release/knobu`, 6.1 MB).
+  - Retired `src/knobu/`, `tests/`, and `pyproject.toml`.
 
