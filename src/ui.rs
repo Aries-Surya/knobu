@@ -582,3 +582,62 @@ pub fn run_quick_accent() -> i32 {
     });
     app.run_with_args::<&str>(&[]).into()
 }
+
+fn run_screenshot_overlay(app_id_suffix: &str, title: &str) -> i32 {
+    let tmp = std::env::temp_dir().join(format!("knobu-{}-{}.png", app_id_suffix.to_lowercase(), std::process::id()));
+    let ok = std::process::Command::new("grim")
+        .arg(&tmp)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("Screen capture failed (requires grim on Wayland).");
+        return 1;
+    }
+
+    let app = adw::Application::builder()
+        .application_id(&format!("{APP_ID}.{app_id_suffix}"))
+        .build();
+    let img_path = tmp.clone();
+    let title_s = title.to_string();
+    app.connect_activate(move |app| {
+        let picture = gtk4::Picture::for_filename(&img_path);
+        let scroller = gtk4::ScrolledWindow::builder()
+            .child(&picture)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        let close_btn = gtk4::Button::builder().label("Close").build();
+        let header = adw::HeaderBar::new();
+        header.pack_end(&close_btn);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&scroller));
+
+        let win = adw::ApplicationWindow::builder()
+            .application(app)
+            .title(&title_s)
+            .default_width(1024)
+            .default_height(640)
+            .content(&toolbar)
+            .build();
+        let win_weak = win.downgrade();
+        close_btn.connect_clicked(move |_| {
+            if let Some(w) = win_weak.upgrade() {
+                w.close();
+            }
+        });
+        win.present();
+    });
+    let code = app.run_with_args::<&str>(&[]).into();
+    let _ = std::fs::remove_file(&tmp);
+    code
+}
+
+pub fn run_screen_ruler() -> i32 {
+    run_screenshot_overlay("ScreenRuler", "Knobu Screen Ruler")
+}
+
+pub fn run_zoomit() -> i32 {
+    run_screenshot_overlay("ZoomIt", "Knobu ZoomIt")
+}

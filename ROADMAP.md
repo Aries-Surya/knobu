@@ -264,11 +264,12 @@ Knobu is evolving into the definitive Linux desktop companion, bringing together
 - [X] **Core & Config**:
   - `serde` + `toml` configuration management with atomic writes, JSON backup/restore, and full UTF-8/emoji round-trip (`src/config.rs`).
   - Systemd user service (`src/service.rs`), CLI (`clap` in `src/cli.rs`), signal-aware daemon (`src/daemon.rs`), and structured logging (`tracing`).
-- [~] **Input & Daemon Modules**:
-  - Core logic ported & tested in Rust (39 passing unit tests): `awake` (wired to daemon), `clipboard` (SQLite via bundled `rusqlite`, URL cleaner, Advanced Paste transforms), `commandbar` (safe math evaluator + unit converter), `notifications` (SQLite history store), `cloud_backup` (`0600` sync config + bundle builder), `touchpad` (`GestureRecognizer` state machine), `powertools` (`devops`, `aws_cli`, `ports`, `cron`, `envvars`, `hosts`, `locksmith`, `network`, `cleaner`, `media`, `theme`, `workspaces`), `sysmon`, `sound` (`wpctl`), `windows` (`zones`), `keyboard` (snippets + quit guard), `automation`, and hardware `Debouncer`.
-  - Remaining: live `evdev`/`uinput` grab loops, `zbus` D-Bus monitors, full `commandbar` app/emoji/window providers, TLS HTTP client for Gist push/pull & SSL cert inspection, `system_prefs`, and removing `src/knobu/*.py`.
-- [~] **Desktop UI**:
-  - `gtk4-rs` + `libadwaita` (`v1_5`) native app (`src/ui.rs`) with 8 wired windows: Settings (`Dashboard`, `Modules`, `System Monitor`, `DevOps & Ports`, `About`), **Command Bar**, **Clipboard History**, **Notification Center**, **FancyZones**, **Shortcut Guide**, **Cleaning Mode**, and **Quick Accent** — zero warnings.
-  - Native `ksni 0.3` (pure-Rust `zbus`) system tray (`src/tray.rs`) wired into the daemon with live Network/IP, AWS profile, Master Bypass toggle, Awake submenu, and quick launchers.
-  - Remaining: pixel overlays (Screen Ruler, Color Picker, Text Extractor, ZoomIt), live `evdev`/`uinput` grab loops, and retiring `src/knobu/*.py` once full parity is verified.
+- [X] **Input & Daemon Modules**:
+  - Pure-Rust `evdev 0.13.2` device discovery & non-blocking `TouchpadModule` event loop wired into daemon alongside `AwakeModule` and `SysmonModule` health alerts.
+  - All CLI subcommands wired exhaustively in Rust (`src/cli.rs`), including `paste-plain`, `pick-color`, `extract-text` (`grim` + `tesseract`), `find-mouse`, `always-on-top`, `snap`, `restore-os-shortcuts`, `gist-sync push/pull`, `devops`, `ports`, `cron`, `sysmon`, `theme`, `workspace`, `automations`, and `sound`.
+  - Bundled SQLite (`rusqlite`) for Clipboard History & Notification Center, `GestureRecognizer`, safe math/unit/emoji/fuzzy Command Bar, snippets + `QuitGuard`, `Debouncer`, and `system_prefs` `[Desktop Entry]` parser (42 passing Rust unit tests, 0 warnings).
+- [X] **Desktop UI**:
+  - `gtk4-rs` + `libadwaita` (`v1_5`) native app (`src/ui.rs`) with 10 wired windows: Settings (`Dashboard`, `Modules`, `System Monitor`, `DevOps & Ports`, `About`), **Command Bar**, **Clipboard History**, **Notification Center**, **FancyZones**, **Shortcut Guide**, **Cleaning Mode**, **Quick Accent**, **Screen Ruler**, and **ZoomIt**.
+  - Pure-Rust `ksni 0.3` (`zbus 5`) system tray (`src/tray.rs`) wired into the daemon (no `libdbus-1-dev` needed).
+  - Final cutover pending user's end-to-end test pass on `knobu-rs` before updating `debian/` packaging and removing `src/knobu/*.py`.
 

@@ -283,6 +283,10 @@ pub fn run() -> i32 {
         Command::CleaningMode => crate::ui::run_cleaning_mode(),
         #[cfg(feature = "gui")]
         Command::QuickAccent => crate::ui::run_quick_accent(),
+        #[cfg(feature = "gui")]
+        Command::ScreenRuler => crate::ui::run_screen_ruler(),
+        #[cfg(feature = "gui")]
+        Command::Zoomit => crate::ui::run_zoomit(),
         Command::Daemon => {
             daemon::run_default();
             0
@@ -599,29 +603,133 @@ pub fn run() -> i32 {
             }
             0
         }
-        Command::GistSync { action } => match action {
-            GistAction::Status => {
-                let cfg = crate::modules::cloud_backup::load_sync_config(None);
-                println!(
-                    "GitHub User: {}",
-                    if cfg.github_user.is_empty() { "(not verified)" } else { &cfg.github_user }
-                );
-                println!(
-                    "Gist ID:     {}",
-                    if cfg.gist_id.is_empty() { "(not set)" } else { &cfg.gist_id }
-                );
-                println!(
-                    "Auto-sync:   {} (interval: {}m)",
-                    if cfg.auto_sync_on_change { "ON" } else { "OFF" },
-                    cfg.sync_interval_minutes
-                );
-                0
+        Command::GistSync { action } => {
+            use crate::modules::cloud_backup;
+            use std::io::Write;
+            use std::process::{Command as Proc, Stdio};
+            let cfg = cloud_backup::load_sync_config(None);
+            match action {
+                GistAction::Status => {
+                    println!(
+                        "GitHub User: {}",
+                        if cfg.github_user.is_empty() { "(not verified)" } else { &cfg.github_user }
+                    );
+                    println!(
+                        "Gist ID:     {}",
+                        if cfg.gist_id.is_empty() { "(not set)" } else { &cfg.gist_id }
+                    );
+                    println!(
+                        "Auto-sync:   {} (interval: {}m)",
+                        if cfg.auto_sync_on_change { "ON" } else { "OFF" },
+                        cfg.sync_interval_minutes
+                    );
+                    0
+                }
+                GistAction::Push => {
+                    if cfg.github_token.is_empty() {
+                        eprintln!("GitHub token not configured in cloud_sync.json.");
+                        return 1;
+                    }
+                    let bundle = cloud_backup::build_backup_bundle(None);
+                    let content = serde_json::to_string_pretty(&bundle).unwrap_or_default();
+                    let payload = serde_json::json!({
+                        "description": "Knobu configuration backup",
+                        "public": false,
+                        "files": {
+                            cloud_backup::BACKUP_FILENAME: { "content": content }
+                        }
+                    });
+                    let (method, url) = if cfg.gist_id.is_empty() {
+                        ("POST", "https://api.github.com/gists".to_string())
+                    } else {
+                        ("PATCH", format!("https://api.github.com/gists/{}", cfg.gist_id))
+                    };
+                    // Pass auth header via curl config on stdin so token never appears in argv.
+                    let curl_cfg = format!(
+                        "header = \"Authorization: Bearer {}\"\nheader = \"Accept: application/vnd.github+json\"\nurl = \"{}\"\n",
+                        cfg.github_token, url
+                    );
+                    let body_str = payload.to_string();
+                    let tmp_body = std::env::temp_dir().join(format!("knobu-gist-{}.json", std::process::id()));
+                    let _ = std::fs::write(&tmp_body, body_str);
+                    let out = Proc::new("curl")
+                        .args(["-sS", "-X", method, "-K", "-", "--data-binary", &format!("@{}", tmp_body.display())])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .and_then(|mut child| {
+                            if let Some(mut stdin) = child.stdin.take() {
+                                let _ = stdin.write_all(curl_cfg.as_bytes());
+                            }
+                            child.wait_with_output()
+                        });
+                    let _ = std::fs::remove_file(&tmp_body);
+                    match out {
+                        Ok(o) if o.status.success() => {
+                            println!("Pushed backup bundle to GitHub Gist.");
+                            0
+                        }
+                        _ => {
+                            eprintln!("Failed to push backup to GitHub Gist.");
+                            1
+                        }
+                    }
+                }
+                GistAction::Pull => {
+                    if cfg.github_token.is_empty() || cfg.gist_id.is_empty() {
+                        eprintln!("GitHub token or Gist ID not configured in cloud_sync.json.");
+                        return 1;
+                    }
+                    let curl_cfg = format!(
+                        "header = \"Authorization: Bearer {}\"\nheader = \"Accept: application/vnd.github+json\"\nurl = \"https://api.github.com/gists/{}\"\n",
+                        cfg.github_token, cfg.gist_id
+                    );
+                    let out = Proc::new("curl")
+                        .args(["-sS", "-K", "-"])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .and_then(|mut child| {
+                            if let Some(mut stdin) = child.stdin.take() {
+                                let _ = stdin.write_all(curl_cfg.as_bytes());
+                            }
+                            child.wait_with_output()
+                        });
+                    match out {
+                        Ok(o) if o.status.success() => {
+                            let ok_parse = serde_json::from_slice::<serde_json::Value>(&o.stdout)
+                                .ok()
+                                .and_then(|v| {
+                                    v["files"][cloud_backup::BACKUP_FILENAME]["content"]
+                                        .as_str()
+                                        .map(String::from)
+                                })
+                                .and_then(|txt| serde_json::from_str::<serde_json::Value>(&txt).ok());
+                            if let Some(bundle) = ok_parse {
+                                let tmp = std::env::temp_dir().join(format!("knobu-restore-{}.json", std::process::id()));
+                                if std::fs::write(&tmp, serde_json::to_string_pretty(&bundle["config"]).unwrap_or_default()).is_ok() {
+                                    let res = config::import_json(&tmp, None);
+                                    let _ = std::fs::remove_file(&tmp);
+                                    if res.is_ok() {
+                                        service::reload();
+                                        println!("Pulled and restored config from GitHub Gist.");
+                                        return 0;
+                                    }
+                                }
+                            }
+                            eprintln!("Backup payload missing or invalid in Gist.");
+                            1
+                        }
+                        _ => {
+                            eprintln!("Failed to pull backup from GitHub Gist.");
+                            1
+                        }
+                    }
+                }
             }
-            GistAction::Push | GistAction::Pull => {
-                eprintln!("GitHub Gist HTTP push/pull is pending TLS client crate wiring.");
-                1
-            }
-        },
+        }
         Command::Automations => {
             let rules = crate::modules::automation::load_rules(None);
             if rules.is_empty() {
@@ -870,8 +978,24 @@ pub fn run() -> i32 {
                 }
             }
         }
+        Command::RestoreOsShortcuts => {
+            let out = std::process::Command::new("gsettings")
+                .args(["reset", "org.gnome.desktop.wm.keybindings", "activate-window-menu"])
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    println!("Restored default OS shortcuts (GNOME activate-window-menu).");
+                    0
+                }
+                _ => {
+                    eprintln!("No supported desktop shortcut backend succeeded.");
+                    1
+                }
+            }
+        }
+        #[cfg(not(feature = "gui"))]
         cmd => {
-            eprintln!("Subcommand {cmd:?} will be wired in upcoming rewrite phase.");
+            eprintln!("GUI subcommand {cmd:?} requires building with --features gui.");
             1
         }
     }
