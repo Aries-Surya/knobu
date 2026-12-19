@@ -26,9 +26,14 @@ fn build_touchpad(settings: &Table) -> Option<Box<dyn KnobuModule>> {
     Some(Box::new(touchpad::TouchpadModule::from_settings(settings)))
 }
 
+fn build_sysmon(settings: &Table) -> Option<Box<dyn KnobuModule>> {
+    Some(Box::new(sysmon::SysmonModule::from_settings(settings)))
+}
+
 pub fn daemon_factories() -> Vec<(&'static str, Table, ModuleFactory)> {
     vec![
         ("awake", awake::defaults(), build_awake),
         ("touchpad", touchpad::defaults(), build_touchpad),
+        ("sysmon", sysmon::defaults(), build_sysmon),
     ]
 }

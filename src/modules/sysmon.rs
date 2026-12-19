@@ -3,8 +3,91 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use toml::{Table, Value as TomlValue};
+
+use crate::config;
+use crate::daemon::KnobuModule;
+
+pub fn defaults() -> Table {
+    let mut t = Table::new();
+    t.insert("enabled".into(), TomlValue::Boolean(true));
+    t.insert("bypass".into(), TomlValue::Boolean(false));
+    t.insert("alerts_enabled".into(), TomlValue::Boolean(true));
+    t.insert("cpu_alert_percent".into(), TomlValue::Float(90.0));
+    t.insert("mem_alert_percent".into(), TomlValue::Float(95.0));
+    t.insert("battery_alert_percent".into(), TomlValue::Integer(15));
+    t.insert("poll_seconds".into(), TomlValue::Integer(10));
+    t
+}
+
+pub struct SysmonModule {
+    alerts_enabled: bool,
+    cpu_thresh: f64,
+    mem_thresh: f64,
+    bat_thresh: i64,
+    poll_secs: u64,
+}
+
+impl SysmonModule {
+    pub fn from_settings(settings: &Table) -> Self {
+        Self {
+            alerts_enabled: config::get_bool(settings, "alerts_enabled", true),
+            cpu_thresh: config::get_f64(settings, "cpu_alert_percent", 90.0),
+            mem_thresh: config::get_f64(settings, "mem_alert_percent", 95.0),
+            bat_thresh: config::get_i64(settings, "battery_alert_percent", 15),
+            poll_secs: config::get_i64(settings, "poll_seconds", 10).max(3) as u64,
+        }
+    }
+}
+
+impl KnobuModule for SysmonModule {
+    fn id(&self) -> &'static str {
+        "sysmon"
+    }
+
+    fn run(&self, stop: Arc<AtomicBool>) {
+        if !self.alerts_enabled {
+            return;
+        }
+        let mut last_alert: BTreeMap<&'static str, Instant> = BTreeMap::new();
+        let mut high_cpu_streak = 0u32;
+
+        while !stop.load(Ordering::SeqCst) {
+            for _ in 0..(self.poll_secs * 2) {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
+            let m = collect_metrics(200);
+            high_cpu_streak = if m.cpu_percent >= self.cpu_thresh {
+                high_cpu_streak + 1
+            } else {
+                0
+            };
+            let now = Instant::now();
+            for (title, body) in evaluate_health_alerts(&m, self.cpu_thresh, self.mem_thresh, self.bat_thresh) {
+                if title == "High CPU Load" && high_cpu_streak < 2 {
+                    continue;
+                }
+                let cooled = last_alert
+                    .get(title)
+                    .map(|prev| now.duration_since(*prev) >= Duration::from_secs(300))
+                    .unwrap_or(true);
+                if cooled {
+                    let _ = Command::new("notify-send").args([title, &body]).output();
+                    last_alert.insert(title, now);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SystemMetrics {

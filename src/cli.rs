@@ -698,6 +698,70 @@ pub fn run() -> i32 {
                 }
             }
         }
+        Command::PickColor => {
+            let out = std::process::Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.gnome.Shell.Screenshot",
+                    "--object-path",
+                    "/org/gnome/Shell/Screenshot",
+                    "--method",
+                    "org.gnome.Shell.Screenshot.PickColor",
+                ])
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    println!("{}", String::from_utf8_lossy(&o.stdout).trim());
+                    0
+                }
+                _ => {
+                    eprintln!("Native color picker unavailable (requires GNOME Shell Screenshot D-Bus).");
+                    1
+                }
+            }
+        }
+        Command::ExtractText => {
+            use std::io::Write;
+            use std::process::{Command as Proc, Stdio};
+            let tmp = std::env::temp_dir().join(format!("knobu-ocr-{}.png", std::process::id()));
+            let ok_cap = Proc::new("grim").arg(&tmp).status().map(|s| s.success()).unwrap_or(false);
+            if !ok_cap {
+                eprintln!("Screen capture failed (requires grim on Wayland).");
+                return 1;
+            }
+            let ocr = Proc::new("tesseract").arg(&tmp).arg("stdout").output();
+            let _ = std::fs::remove_file(&tmp);
+            let Ok(out) = ocr else {
+                eprintln!("OCR failed (requires tesseract).");
+                return 1;
+            };
+            if !out.status.success() {
+                eprintln!("{}", String::from_utf8_lossy(&out.stderr).trim());
+                return 1;
+            }
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            for (bin, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..])] {
+                if let Ok(mut child) = Proc::new(bin).args(args).stdin(Stdio::piped()).spawn() {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(text.as_bytes());
+                    }
+                    if child.wait().map(|s| s.success()).unwrap_or(false) {
+                        break;
+                    }
+                }
+            }
+            println!("{text}");
+            0
+        }
+        Command::FindMouse => {
+            let _ = std::process::Command::new("gsettings")
+                .args(["set", "org.gnome.desktop.interface", "locate-pointer", "true"])
+                .output();
+            println!("Find My Mouse enabled — press Ctrl to spotlight pointer.");
+            0
+        }
         Command::PastePlain => {
             use std::io::Write;
             use std::process::{Command as Proc, Stdio};
