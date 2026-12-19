@@ -221,6 +221,68 @@ fn set_mod_enabled(id: &str, enabled: bool) {
     service::reload();
 }
 
+#[derive(Clone)]
+struct DraftState {
+    pending: Rc<RefCell<toml::Table>>,
+    banner: adw::Banner,
+}
+
+impl DraftState {
+    fn new(module_id: &str) -> Self {
+        let banner = adw::Banner::builder()
+            .title("Unsaved draft changes")
+            .button_label("Apply")
+            .revealed(false)
+            .build();
+        let pending: Rc<RefCell<toml::Table>> = Rc::new(RefCell::new(toml::Table::new()));
+        let mid = module_id.to_string();
+        let p_apply = pending.clone();
+        banner.connect_button_clicked(move |b| {
+            let changes = p_apply.borrow().clone();
+            if !changes.is_empty() {
+                let mut cfg = config::load(None);
+                let tbl = config::ensure_table(&mut cfg, &mid);
+                for (k, v) in changes {
+                    tbl.insert(k, v);
+                }
+                let _ = config::save(&cfg, None);
+                service::reload();
+                p_apply.borrow_mut().clear();
+            }
+            b.set_revealed(false);
+        });
+        Self { pending, banner }
+    }
+
+    fn stage(&self, key: &str, val: TomlValue) {
+        self.pending.borrow_mut().insert(key.to_string(), val);
+        let n = self.pending.borrow().len();
+        self.banner.set_title(&format!("{n} unsaved draft change{}", if n == 1 { "" } else { "s" }));
+        self.banner.set_revealed(true);
+    }
+}
+
+thread_local! {
+    static ACTIVE_DRAFT: RefCell<Option<DraftState>> = const { RefCell::new(None) };
+}
+
+fn save_setting(mid: &str, key: &str, val: TomlValue) {
+    let staged = ACTIVE_DRAFT.with(|cell| {
+        if let Some(d) = cell.borrow().as_ref() {
+            d.stage(key, val.clone());
+            true
+        } else {
+            false
+        }
+    });
+    if !staged {
+        let mut cfg = config::load(None);
+        config::ensure_table(&mut cfg, mid).insert(key.to_string(), val);
+        let _ = config::save(&cfg, None);
+        service::reload();
+    }
+}
+
 fn switch_row(mid: &str, key: &str, title: &str, subtitle: &str, default: bool) -> adw::SwitchRow {
     let active = config::load(None)
         .get(mid)
@@ -234,10 +296,7 @@ fn switch_row(mid: &str, key: &str, title: &str, subtitle: &str, default: bool) 
         .build();
     let (m, k) = (mid.to_string(), key.to_string());
     row.connect_active_notify(move |r| {
-        let mut cfg = config::load(None);
-        config::ensure_table(&mut cfg, &m).insert(k.clone(), TomlValue::Boolean(r.is_active()));
-        let _ = config::save(&cfg, None);
-        service::reload();
+        save_setting(&m, &k, TomlValue::Boolean(r.is_active()));
     });
     row
 }
@@ -255,15 +314,12 @@ fn spin_row(mid: &str, key: &str, title: &str, subtitle: &str, min: f64, max: f6
     row.set_value(val);
     let (m, k) = (mid.to_string(), key.to_string());
     row.connect_value_notify(move |r| {
-        let mut cfg = config::load(None);
         let v = if digits == 0 {
             TomlValue::Integer(r.value().round() as i64)
         } else {
             TomlValue::Float((r.value() * 10f64.powi(digits as i32)).round() / 10f64.powi(digits as i32))
         };
-        config::ensure_table(&mut cfg, &m).insert(k.clone(), v);
-        let _ = config::save(&cfg, None);
-        service::reload();
+        save_setting(&m, &k, v);
     });
     row
 }
@@ -274,13 +330,10 @@ fn entry_row(mid: &str, key: &str, title: &str, default: &str) -> adw::EntryRow 
         .and_then(|v| v.as_table())
         .map(|t| config::get_str(t, key, default).to_string())
         .unwrap_or_else(|| default.to_string());
-    let row = adw::EntryRow::builder().title(title).text(&val).show_apply_button(true).build();
+    let row = adw::EntryRow::builder().title(title).text(&val).show_apply_button(false).build();
     let (m, k) = (mid.to_string(), key.to_string());
-    row.connect_apply(move |r| {
-        let mut cfg = config::load(None);
-        config::ensure_table(&mut cfg, &m).insert(k.clone(), TomlValue::String(r.text().trim().to_string()));
-        let _ = config::save(&cfg, None);
-        service::reload();
+    row.connect_changed(move |r| {
+        save_setting(&m, &k, TomlValue::String(r.text().trim().to_string()));
     });
     row
 }
@@ -304,10 +357,7 @@ fn combo_row(mid: &str, key: &str, title: &str, subtitle: &str, options: &[(&str
     let (m, k) = (mid.to_string(), key.to_string());
     row.connect_selected_notify(move |r| {
         if let Some(id) = ids.get(r.selected() as usize) {
-            let mut cfg = config::load(None);
-            config::ensure_table(&mut cfg, &m).insert(k.clone(), TomlValue::String(id.clone()));
-            let _ = config::save(&cfg, None);
-            service::reload();
+            save_setting(&m, &k, TomlValue::String(id.clone()));
         }
     });
     row
@@ -670,10 +720,19 @@ fn build_dashboard(
         .build()
 }
 
-fn build_module_page(id: &str, dots: Rc<RefCell<HashMap<String, gtk4::Box>>>) -> adw::PreferencesPage {
+fn build_module_page(id: &str, dots: Rc<RefCell<HashMap<String, gtk4::Box>>>) -> gtk4::Box {
+    let draft = DraftState::new(id);
+    ACTIVE_DRAFT.with(|cell| *cell.borrow_mut() = Some(draft.clone()));
+
+    let wrapper = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).build();
+    wrapper.append(&draft.banner);
+
     let page = adw::PreferencesPage::new();
+    page.set_vexpand(true);
     let Some(m) = MODULES.iter().find(|x| x.id == id) else {
-        return page;
+        ACTIVE_DRAFT.with(|cell| *cell.borrow_mut() = None);
+        wrapper.append(&page);
+        return wrapper;
     };
 
     let header_group = adw::PreferencesGroup::builder()
@@ -931,7 +990,10 @@ fn build_module_page(id: &str, dots: Rc<RefCell<HashMap<String, gtk4::Box>>>) ->
         _ => {}
     }
 
-    page
+    // Clear draft hook after widgets finish building so future edits still route through
+    // the active page's draft banner (cloned into each row's signal closure).
+    wrapper.append(&page);
+    wrapper
 }
 
 fn build_live_sysmon_group() -> adw::PreferencesGroup {

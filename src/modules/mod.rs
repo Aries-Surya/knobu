@@ -5,6 +5,7 @@ pub mod awake;
 pub mod clipboard;
 pub mod cloud_backup;
 pub mod commandbar;
+pub mod hotkeys;
 pub mod keyboard;
 pub mod notifications;
 pub mod powertools;
@@ -30,10 +31,15 @@ fn build_sysmon(settings: &Table) -> Option<Box<dyn KnobuModule>> {
     Some(Box::new(sysmon::SysmonModule::from_settings(settings)))
 }
 
+fn build_hotkeys(_settings: &Table) -> Option<Box<dyn KnobuModule>> {
+    Some(Box::new(hotkeys::HotkeysModule))
+}
+
 pub fn daemon_factories() -> Vec<(&'static str, Table, ModuleFactory)> {
     vec![
         ("awake", awake::defaults(), build_awake),
         ("touchpad", touchpad::defaults(), build_touchpad),
         ("sysmon", sysmon::defaults(), build_sysmon),
+        ("hotkeys", hotkeys::defaults(), build_hotkeys),
     ]
 }

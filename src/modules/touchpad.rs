@@ -19,32 +19,135 @@ pub fn defaults() -> Table {
     t.insert("enabled".into(), TomlValue::Boolean(true));
     t.insert("bypass".into(), TomlValue::Boolean(false));
     t.insert("fingers".into(), TomlValue::Integer(3));
+    t.insert("percent_per_cm".into(), TomlValue::Integer(16));
+    t.insert("invert".into(), TomlValue::Boolean(false));
+    t.insert("device".into(), TomlValue::String(String::new()));
+    t.insert("swipe3_up".into(), TomlValue::String("volume_slide".into()));
+    t.insert("swipe3_down".into(), TomlValue::String("volume_slide".into()));
+    t.insert("swipe3_left".into(), TomlValue::String("previous_track".into()));
+    t.insert("swipe3_right".into(), TomlValue::String("next_track".into()));
+    t.insert("tap3_action".into(), TomlValue::String("mute".into()));
+    t.insert("swipe4_up".into(), TomlValue::String("overview".into()));
+    t.insert("swipe4_down".into(), TomlValue::String("show_desktop".into()));
+    t.insert("swipe4_left".into(), TomlValue::String("workspace_left".into()));
+    t.insert("swipe4_right".into(), TomlValue::String("workspace_right".into()));
     t
 }
 
 pub struct TouchpadModule {
     fingers: usize,
+    percent_per_cm: f64,
+    invert: bool,
+    device_hint: String,
+    swipe3_up: String,
+    swipe3_down: String,
+    swipe3_left: String,
+    swipe3_right: String,
+    tap3_action: String,
+    swipe4_up: String,
+    swipe4_down: String,
+    swipe4_left: String,
+    swipe4_right: String,
 }
 
 impl TouchpadModule {
-    pub fn from_settings(settings: &Table) -> Self {
+    pub fn from_settings(s: &Table) -> Self {
         Self {
-            fingers: config::get_i64(settings, "fingers", 3).clamp(3, 4) as usize,
+            fingers: config::get_i64(s, "fingers", 3).clamp(3, 4) as usize,
+            percent_per_cm: config::get_f64(s, "percent_per_cm", 16.0).clamp(2.0, 60.0),
+            invert: config::get_bool(s, "invert", false),
+            device_hint: config::get_str(s, "device", "").trim().to_string(),
+            swipe3_up: config::get_str(s, "swipe3_up", "volume_slide").to_string(),
+            swipe3_down: config::get_str(s, "swipe3_down", "volume_slide").to_string(),
+            swipe3_left: config::get_str(s, "swipe3_left", "previous_track").to_string(),
+            swipe3_right: config::get_str(s, "swipe3_right", "next_track").to_string(),
+            tap3_action: config::get_str(s, "tap3_action", "mute").to_string(),
+            swipe4_up: config::get_str(s, "swipe4_up", "overview").to_string(),
+            swipe4_down: config::get_str(s, "swipe4_down", "show_desktop").to_string(),
+            swipe4_left: config::get_str(s, "swipe4_left", "workspace_left").to_string(),
+            swipe4_right: config::get_str(s, "swipe4_right", "workspace_right").to_string(),
+        }
+    }
+
+    fn action_for_swipe(&self, fingers: usize, direction: &str) -> &str {
+        match (fingers, direction) {
+            (3, "up") => &self.swipe3_up,
+            (3, "down") => &self.swipe3_down,
+            (3, "left") => &self.swipe3_left,
+            (3, "right") => &self.swipe3_right,
+            (4, "up") => &self.swipe4_up,
+            (4, "down") => &self.swipe4_down,
+            (4, "left") => &self.swipe4_left,
+            (4, "right") => &self.swipe4_right,
+            _ => "none",
         }
     }
 }
 
-fn wpctl_volume_step(delta_mm: f64) {
-    let arg = if delta_mm > 0.0 { "2%+" } else { "2%-" };
+fn wpctl_volume_step(step_pct: i64) {
+    let arg = if step_pct >= 0 {
+        format!("{}%+", step_pct)
+    } else {
+        format!("{}%-", step_pct.abs())
+    };
     let _ = Command::new("wpctl")
-        .args(["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", arg])
+        .args(["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", &arg])
         .output();
 }
 
-fn wpctl_toggle_mute() {
-    let _ = Command::new("wpctl")
-        .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-        .output();
+fn run_gesture_action(action: &str) {
+    tracing::info!(module = "touchpad", action, "dispatching gesture action");
+    match action {
+        "mute" => {
+            let _ = Command::new("wpctl")
+                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                .output();
+        }
+        "play_pause" => {
+            let _ = Command::new("playerctl").arg("play-pause").output();
+        }
+        "next_track" => {
+            let _ = Command::new("playerctl").arg("next").output();
+        }
+        "previous_track" => {
+            let _ = Command::new("playerctl").arg("previous").output();
+        }
+        "overview" => {
+            let _ = Command::new("gdbus")
+                .args([
+                    "call", "--session",
+                    "--dest", "org.gnome.Shell",
+                    "--object-path", "/org/gnome/Shell",
+                    "--method", "org.gnome.Shell.Eval",
+                    "Main.overview.toggle()",
+                ])
+                .output();
+        }
+        "show_desktop" => {
+            let _ = Command::new("gdbus")
+                .args([
+                    "call", "--session",
+                    "--dest", "org.gnome.Shell",
+                    "--object-path", "/org/gnome/Shell",
+                    "--method", "org.gnome.Shell.Eval",
+                    "Main.overview.hide()",
+                ])
+                .output();
+        }
+        "workspace_left" | "workspace_right" => {
+            let dir = if action == "workspace_left" { "-1" } else { "1" };
+            let _ = Command::new("gdbus")
+                .args([
+                    "call", "--session",
+                    "--dest", "org.gnome.Shell",
+                    "--object-path", "/org/gnome/Shell",
+                    "--method", "org.gnome.Shell.Eval",
+                    &format!("global.workspace_manager.get_active_workspace().get_neighbor({dir}).activate(global.get_current_time())"),
+                ])
+                .output();
+        }
+        _ => {}
+    }
 }
 
 impl KnobuModule for TouchpadModule {
@@ -53,7 +156,13 @@ impl KnobuModule for TouchpadModule {
     }
 
     fn run(&self, stop: Arc<AtomicBool>) {
-        let Some((path, mut dev)) = system::find_touchpads().into_iter().next() else {
+        let touchpads = system::find_touchpads();
+        let chosen = if !self.device_hint.is_empty() {
+            touchpads.into_iter().find(|(p, _)| p.to_string_lossy().contains(&self.device_hint))
+        } else {
+            touchpads.into_iter().next()
+        };
+        let Some((path, mut dev)) = chosen else {
             tracing::warn!(module = "touchpad", "no touchpad found (check input group permissions)");
             return;
         };
@@ -80,12 +189,19 @@ impl KnobuModule for TouchpadModule {
             module = "touchpad",
             device = %path.display(),
             fingers = self.fingers,
-            "listening for touchpad gestures"
+            "listening for 3 & 4-finger touchpad gestures"
         );
 
+        let mut drag_fingers = Vec::new();
+        if self.swipe3_up == "volume_slide" || self.swipe3_down == "volume_slide" {
+            drag_fingers.push(3);
+        }
+        if self.swipe4_up == "volume_slide" || self.swipe4_down == "volume_slide" {
+            drag_fingers.push(4);
+        }
         let cfg = GestureConfig {
-            drag_fingers: vec![self.fingers],
-            min_tap_fingers: self.fingers,
+            drag_fingers,
+            min_tap_fingers: 3,
             ..Default::default()
         };
         let mut rec = GestureRecognizer::new(cfg, upm_x, upm_y);
@@ -126,12 +242,22 @@ impl KnobuModule for TouchpadModule {
                                         GestureEvent::DragStart { .. } => last_travel_mm = 0.0,
                                         GestureEvent::Drag { travel_mm, .. } => {
                                             let delta = travel_mm - last_travel_mm;
-                                            if delta.abs() >= 2.0 {
-                                                wpctl_volume_step(delta);
+                                            let step_mm = 10.0 / (self.percent_per_cm / 2.0).max(1.0);
+                                            if delta.abs() >= step_mm {
+                                                let sign = if (delta > 0.0) ^ self.invert { 1 } else { -1 };
+                                                wpctl_volume_step(sign * 2);
                                                 last_travel_mm = travel_mm;
                                             }
                                         }
-                                        GestureEvent::Tap { .. } => wpctl_toggle_mute(),
+                                        GestureEvent::Swipe { fingers, direction } => {
+                                            let act = self.action_for_swipe(fingers, direction);
+                                            if act != "none" && act != "volume_slide" {
+                                                run_gesture_action(act);
+                                            }
+                                        }
+                                        GestureEvent::Tap { fingers } if fingers == 3 => {
+                                            run_gesture_action(&self.tap3_action);
+                                        }
                                         _ => {}
                                     }
                                 }
@@ -141,7 +267,7 @@ impl KnobuModule for TouchpadModule {
                     }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(20));
+                    thread::sleep(Duration::from_millis(15));
                 }
                 Err(err) => {
                     tracing::warn!(module = "touchpad", error = %err, "touchpad read error");
