@@ -197,6 +197,98 @@ fn set_mod_enabled(id: &str, enabled: bool) {
     service::reload();
 }
 
+fn switch_row(mid: &str, key: &str, title: &str, subtitle: &str, default: bool) -> adw::SwitchRow {
+    let active = config::load(None)
+        .get(mid)
+        .and_then(|v| v.as_table())
+        .map(|t| config::get_bool(t, key, default))
+        .unwrap_or(default);
+    let row = adw::SwitchRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .active(active)
+        .build();
+    let (m, k) = (mid.to_string(), key.to_string());
+    row.connect_active_notify(move |r| {
+        let mut cfg = config::load(None);
+        config::ensure_table(&mut cfg, &m).insert(k.clone(), TomlValue::Boolean(r.is_active()));
+        let _ = config::save(&cfg, None);
+        service::reload();
+    });
+    row
+}
+
+fn spin_row(mid: &str, key: &str, title: &str, subtitle: &str, min: f64, max: f64, step: f64, digits: u32, default: f64) -> adw::SpinRow {
+    let val = config::load(None)
+        .get(mid)
+        .and_then(|v| v.as_table())
+        .map(|t| config::get_f64(t, key, default))
+        .unwrap_or(default);
+    let row = adw::SpinRow::with_range(min, max, step);
+    row.set_digits(digits);
+    row.set_title(title);
+    row.set_subtitle(subtitle);
+    row.set_value(val);
+    let (m, k) = (mid.to_string(), key.to_string());
+    row.connect_value_notify(move |r| {
+        let mut cfg = config::load(None);
+        let v = if digits == 0 {
+            TomlValue::Integer(r.value().round() as i64)
+        } else {
+            TomlValue::Float((r.value() * 10f64.powi(digits as i32)).round() / 10f64.powi(digits as i32))
+        };
+        config::ensure_table(&mut cfg, &m).insert(k.clone(), v);
+        let _ = config::save(&cfg, None);
+        service::reload();
+    });
+    row
+}
+
+fn entry_row(mid: &str, key: &str, title: &str, default: &str) -> adw::EntryRow {
+    let val = config::load(None)
+        .get(mid)
+        .and_then(|v| v.as_table())
+        .map(|t| config::get_str(t, key, default).to_string())
+        .unwrap_or_else(|| default.to_string());
+    let row = adw::EntryRow::builder().title(title).text(&val).show_apply_button(true).build();
+    let (m, k) = (mid.to_string(), key.to_string());
+    row.connect_apply(move |r| {
+        let mut cfg = config::load(None);
+        config::ensure_table(&mut cfg, &m).insert(k.clone(), TomlValue::String(r.text().trim().to_string()));
+        let _ = config::save(&cfg, None);
+        service::reload();
+    });
+    row
+}
+
+fn combo_row(mid: &str, key: &str, title: &str, subtitle: &str, options: &[(&str, &str)], default: &str) -> adw::ComboRow {
+    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let ids: Vec<String> = options.iter().map(|(id, _)| id.to_string()).collect();
+    let cur = config::load(None)
+        .get(mid)
+        .and_then(|v| v.as_table())
+        .map(|t| config::get_str(t, key, default).to_string())
+        .unwrap_or_else(|| default.to_string());
+    let selected = ids.iter().position(|x| x == &cur).unwrap_or(0) as u32;
+    let model = gtk4::StringList::new(&labels);
+    let row = adw::ComboRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .model(&model)
+        .selected(selected)
+        .build();
+    let (m, k) = (mid.to_string(), key.to_string());
+    row.connect_selected_notify(move |r| {
+        if let Some(id) = ids.get(r.selected() as usize) {
+            let mut cfg = config::load(None);
+            config::ensure_table(&mut cfg, &m).insert(k.clone(), TomlValue::String(id.clone()));
+            let _ = config::save(&cfg, None);
+            service::reload();
+        }
+    });
+    row
+}
+
 pub fn run() -> i32 {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| apply_style());
@@ -603,66 +695,213 @@ fn build_module_page(id: &str, dots: Rc<RefCell<HashMap<String, gtk4::Box>>>) ->
     header_group.add(&bp_row);
     page.add(&header_group);
 
-    // Module-specific live details & quick launchers
+    // Module-specific settings & shortcuts matching the original Python options 1-to-1
     match id {
-        "sysmon" => {
-            page.add(&build_live_sysmon_group());
+        "touchpad" => {
+            let g = adw::PreferencesGroup::builder().title("Touchpad Settings").build();
+            g.add(&spin_row(id, "fingers", "Gesture Fingers", "Number of fingers for volume drag & tap", 3.0, 4.0, 1.0, 0, 3.0));
+            g.add(&spin_row(id, "percent_per_cm", "Sensitivity (% per cm)", "Volume change per centimetre dragged", 4.0, 40.0, 1.0, 0, 16.0));
+            g.add(&switch_row(id, "grab_gestures", "Grab Gestures Exclusively", "Prevent desktop conflicts during gestures", true));
+            g.add(&switch_row(id, "invert", "Invert Slide Direction", "Reverse volume up/down direction", false));
+            g.add(&switch_row(id, "osd", "Show Volume OSD", "Display on-screen indicator during adjustment", true));
+            g.add(&entry_row(id, "device", "Touchpad Device Path (blank = auto)", ""));
+            page.add(&g);
+
+            let actions: &[(&str, &str)] = &[
+                ("none", "None"),
+                ("volume_slide", "Volume Slide"),
+                ("mute", "Mute / Unmute"),
+                ("play_pause", "Play / Pause"),
+                ("next_track", "Next Track"),
+                ("previous_track", "Previous Track"),
+                ("overview", "Overview / Activities"),
+                ("show_desktop", "Show Desktop"),
+                ("workspace_left", "Workspace Left"),
+                ("workspace_right", "Workspace Right"),
+            ];
+            let g3 = adw::PreferencesGroup::builder().title("3-Finger Gestures").build();
+            g3.add(&combo_row(id, "swipe3_up", "Swipe Up", "", actions, "volume_slide"));
+            g3.add(&combo_row(id, "swipe3_down", "Swipe Down", "", actions, "volume_slide"));
+            g3.add(&combo_row(id, "swipe3_left", "Swipe Left", "", actions, "previous_track"));
+            g3.add(&combo_row(id, "swipe3_right", "Swipe Right", "", actions, "next_track"));
+            g3.add(&combo_row(id, "tap3_action", "3-Finger Tap", "", actions, "mute"));
+            page.add(&g3);
+
+            let g4 = adw::PreferencesGroup::builder().title("4-Finger Gestures").build();
+            g4.add(&combo_row(id, "swipe4_up", "Swipe Up", "", actions, "overview"));
+            g4.add(&combo_row(id, "swipe4_down", "Swipe Down", "", actions, "show_desktop"));
+            g4.add(&combo_row(id, "swipe4_left", "Swipe Left", "", actions, "workspace_left"));
+            g4.add(&combo_row(id, "swipe4_right", "Swipe Right", "", actions, "workspace_right"));
+            page.add(&g4);
         }
-        "sound" => {
-            let g = adw::PreferencesGroup::builder().title("Audio Devices & Streams").build();
-            let (sinks, _sources, streams) = crate::modules::sound::list_audio_state();
-            for s in sinks {
-                let mark = if s.is_default { " · Default" } else { "" };
-                g.add(&adw::ActionRow::builder().title(&s.name).subtitle(&format!("{}%{mark}", s.volume)).build());
-            }
-            for st in streams {
-                g.add(&adw::ActionRow::builder().title(&st.app_name).subtitle(&format!("Stream · {}%", st.volume)).build());
-            }
+        "keyboard" => {
+            let g = adw::PreferencesGroup::builder().title("Snippets & Protection").build();
+            g.add(&switch_row(id, "enable_snippets", "Enable Text Snippets", "Expand triggers like ;date and ;time", true));
+            g.add(&switch_row(id, "quit_protection", "Quit & Close Protection", "Guard against accidental Ctrl+Q / Ctrl+W", true));
+            g.add(&combo_row(id, "quit_protection_mode", "Protection Mode", "", &[("hold", "Hold key"), ("double", "Double press")], "hold"));
+            g.add(&spin_row(id, "quit_protection_delay", "Hold / Window Delay (s)", "Seconds to hold or press twice", 0.2, 2.0, 0.1, 1, 0.5));
+            g.add(&switch_row(id, "key_debounce", "Key Chatter Debounce", "Filter rapid accidental double-taps", false));
+            g.add(&spin_row(id, "key_debounce_ms", "Debounce Threshold (ms)", "Minimum gap between key repeats", 10.0, 120.0, 5.0, 0, 30.0));
             page.add(&g);
         }
-        "windows" => {
-            let g = adw::PreferencesGroup::builder().title("FancyZones Presets").build();
-            for &(preset, label) in crate::modules::windows::ZONE_PRESETS {
-                let row = adw::ActionRow::builder().title(label).activatable(true).build();
-                let pid = preset.to_string();
-                row.connect_activated(move |_| {
-                    let mut c = config::load(None);
-                    config::ensure_table(&mut c, "windows").insert("zone_preset".into(), TomlValue::String(pid.clone()));
-                    let _ = config::save(&c, None);
-                    service::reload();
-                });
-                g.add(&row);
-            }
+        "mouse" => {
+            let g = adw::PreferencesGroup::builder().title("Scrolling & Debounce").build();
+            g.add(&switch_row(id, "invert_wheel", "Invert Vertical Wheel", "Independent of touchpad direction", false));
+            g.add(&switch_row(id, "invert_hwheel", "Invert Horizontal Wheel", "Reverse horizontal mouse scrolling", false));
+            g.add(&spin_row(id, "scroll_multiplier", "Scroll Speed Multiplier", "Scale wheel scroll distance", 0.5, 5.0, 0.1, 1, 1.0));
+            g.add(&switch_row(id, "mouse_debounce", "Click Debounce Filter", "Prevent worn microswitch double-clicks", false));
+            g.add(&spin_row(id, "mouse_debounce_ms", "Click Debounce (ms)", "Ignore bounces shorter than this", 10.0, 150.0, 5.0, 0, 40.0));
+            page.add(&g);
+            let f = adw::PreferencesGroup::builder().title("Find My Mouse").build();
+            f.add(&switch_row(id, "find_my_mouse", "Enable Find My Mouse", "Spotlight cursor location", false));
+            f.add(&switch_row(id, "mouse_shake_trigger", "Shake to Locate", "Shake mouse rapidly to trigger spotlight", true));
+            f.add(&entry_row(id, "find_my_mouse_hotkey", "Shortcut", "super+alt+f"));
+            page.add(&f);
+        }
+        "awake" => {
+            let g = adw::PreferencesGroup::builder().title("Awake Options").build();
+            g.add(&combo_row(id, "mode", "Mode", "Indefinite or timed keep-awake session", &[("indefinite", "Indefinite"), ("timed", "Timed")], "indefinite"));
+            g.add(&spin_row(id, "minutes", "Timer Duration (min)", "Used when mode is Timed", 5.0, 720.0, 5.0, 0, 60.0));
+            g.add(&switch_row(id, "keep_screen_on", "Keep Screen On", "Block screen blanking via ScreenSaver D-Bus", true));
             page.add(&g);
         }
         "clipboard" => {
-            let g = adw::PreferencesGroup::builder().title("Recent Clips").build();
+            let g = adw::PreferencesGroup::builder().title("Shortcuts & Behaviour").build();
+            g.add(&entry_row(id, "hotkey", "Clipboard History Shortcut", "super+v"));
+            g.add(&entry_row(id, "plain_hotkey", "Paste Plain Shortcut", ""));
+            g.add(&switch_row(id, "clean_urls", "Clean Tracking URLs", "Strip utm_*, fbclid, gclid, si, igshid", true));
+            g.add(&switch_row(id, "strip_whitespace", "Trim Whitespace", "Strip leading/trailing spaces on copy", true));
+            g.add(&switch_row(id, "ignore_passwords", "Ignore Password Managers", "Skip secret clipboard hints", true));
+            g.add(&switch_row(id, "store_text", "Store Text Clips", "", true));
+            g.add(&switch_row(id, "store_images", "Store Image Clips", "", true));
+            g.add(&switch_row(id, "direct_paste", "Auto-Paste Selected Clip", "Simulate Ctrl+V after choosing", true));
+            g.add(&switch_row(id, "exclusive", "Exclusive Shortcut Grab", "", true));
+            g.add(&spin_row(id, "max_items", "Max History Items", "Unpinned items kept in SQLite", 10.0, 500.0, 10.0, 0, 50.0));
+            page.add(&g);
+            let r = adw::PreferencesGroup::builder().title("Recent Clips").build();
             if let Ok(clips) = crate::modules::clipboard::storage::ClipboardStorage::open(None).and_then(|d| d.list_clips("", 10)) {
                 for c in clips {
-                    g.add(&adw::ActionRow::builder().title(&c.preview).subtitle(&c.kind).build());
+                    r.add(&adw::ActionRow::builder().title(&c.preview).subtitle(&c.kind).build());
                 }
             }
+            page.add(&r);
+        }
+        "commandbar" => {
+            let g = adw::PreferencesGroup::builder().title("Launcher & Shortcut").build();
+            g.add(&entry_row(id, "hotkey", "Launcher Shortcut", "alt+space"));
+            g.add(&switch_row(id, "exclusive", "Exclusive Shortcut Grab", "Prevent OS shortcut collisions", true));
+            g.add(&switch_row(id, "override_os_shortcut", "Override OS Alt+Space", "Reclaim window menu binding", true));
+            g.add(&spin_row(id, "max_results", "Max Results", "Maximum rows shown in omnibar", 3.0, 20.0, 1.0, 0, 8.0));
             page.add(&g);
+            let p = adw::PreferencesGroup::builder().title("Search Providers").build();
+            p.add(&switch_row(id, "enable_apps", "Applications", "Desktop .desktop app search", true));
+            p.add(&switch_row(id, "enable_calc", "Calculator", "Safe math expression evaluator", true));
+            p.add(&switch_row(id, "enable_converter", "Unit & Currency Converter", "e.g. 100 C in F, 16 GB in MB", true));
+            p.add(&switch_row(id, "enable_emoji", "Emoji Picker (:)", "Prefix with :", true));
+            p.add(&switch_row(id, "enable_shell", "Shell Commands (>)", "Prefix with >", true));
+            p.add(&switch_row(id, "enable_paths", "Filesystem Paths (/ or ~/)", "Navigate folders and open files", true));
+            p.add(&switch_row(id, "enable_web", "Web Search (?)", "Prefix with ? or enter URL", true));
+            p.add(&switch_row(id, "enable_windows", "Open Windows (<)", "Prefix with <", true));
+            p.add(&switch_row(id, "enable_system", "System Commands", "Lock, sleep, restart, Knobu tools", true));
+            page.add(&p);
         }
         "notifications" => {
-            let g = adw::PreferencesGroup::builder().title("Recent Notifications").build();
+            let g = adw::PreferencesGroup::builder().title("Tray & Notification HUD").build();
+            g.add(&switch_row(id, "show_tray", "Show System Tray Icon", "Top bar status menu with IP & AWS", true));
+            g.add(&switch_row(id, "show_hud", "Floating Notification HUD", "Mac-style top-bar capsule", false));
+            g.add(&switch_row(id, "dnd", "Do Not Disturb", "Silence incoming notification popups", false));
+            g.add(&switch_row(id, "show_public_ip", "Show Public IP in Tray", "Auto-refresh public IP on menu open", true));
+            g.add(&entry_row(id, "custom_ringtone", "Custom Ringtone Path (.ogg/.wav)", ""));
+            page.add(&g);
+            let r = adw::PreferencesGroup::builder().title("Recent Notifications").build();
             if let Ok(items) = crate::modules::notifications::NotificationHistory::open(None).and_then(|h| h.list_recent(10)) {
                 for n in items {
-                    g.add(&adw::ActionRow::builder().title(&n.summary).subtitle(&format!("{} — {}", n.app_name, n.body)).build());
+                    r.add(&adw::ActionRow::builder().title(&n.summary).subtitle(&format!("{} — {}", n.app_name, n.body)).build());
                 }
             }
+            page.add(&r);
+        }
+        "sound" => {
+            let g = adw::PreferencesGroup::builder().title("Shortcuts & Protection").build();
+            g.add(&entry_row(id, "mic_mute_hotkey", "Global Mic Mute Shortcut", "super+shift+a"));
+            g.add(&entry_row(id, "switch_output_hotkey", "Output Device Switch Shortcut", "super+shift+o"));
+            g.add(&switch_row(id, "auto_lower_on_disconnect", "Lower Speaker Volume on Disconnect", "Protect hearing when headphones unplug", true));
+            g.add(&spin_row(id, "safe_speaker_volume", "Safe Speaker Volume (%)", "Target level on disconnect", 5.0, 100.0, 5.0, 0, 35.0));
+            g.add(&switch_row(id, "block_bt_music_autostart", "Block Bluetooth Music Autostart", "Prevent unintended media launches", false));
+            page.add(&g);
+            let d = adw::PreferencesGroup::builder().title("Audio Devices & Streams").build();
+            let (sinks, _sources, streams) = crate::modules::sound::list_audio_state();
+            for s in sinks {
+                let mark = if s.is_default { " · Default" } else { "" };
+                d.add(&adw::ActionRow::builder().title(&s.name).subtitle(&format!("{}%{mark}", s.volume)).build());
+            }
+            for st in streams {
+                d.add(&adw::ActionRow::builder().title(&st.app_name).subtitle(&format!("Stream · {}%", st.volume)).build());
+            }
+            page.add(&d);
+        }
+        "windows" => {
+            let g = adw::PreferencesGroup::builder().title("Shortcuts & Grid").build();
+            g.add(&entry_row(id, "always_on_top_hotkey", "Always on Top Shortcut", "super+alt+t"));
+            g.add(&entry_row(id, "fancyzones_hotkey", "FancyZones Overlay Shortcut", "super+shift+grave"));
+            g.add(&entry_row(id, "snap_left_hotkey", "Snap Left Shortcut", "super+alt+left"));
+            g.add(&entry_row(id, "snap_right_hotkey", "Snap Right Shortcut", "super+alt+right"));
+            g.add(&entry_row(id, "maximize_hotkey", "Maximize Shortcut", "super+alt+up"));
+            g.add(&combo_row(id, "zone_preset", "Active Zone Preset", "", crate::modules::windows::ZONE_PRESETS, "2col"));
+            g.add(&spin_row(id, "zone_gap", "Zone Gap (px)", "Padding between snapped windows", 0.0, 64.0, 2.0, 0, 8.0));
+            page.add(&g);
+        }
+        "sysmon" => {
+            page.add(&build_live_sysmon_group());
+            let g = adw::PreferencesGroup::builder()
+                .title("Health Alerts & Tray Metrics")
+                .description("Configure alert thresholds and top tray RAM readout")
+                .build();
+            g.add(&switch_row(id, "top_bar_metrics", "Show Metrics in Tray Header", "Display live RAM % in tray status line", true));
+            g.add(&switch_row(id, "alerts_enabled", "Enable Hardware Health Alerts", "Desktop notifications for sustained spikes", true));
+            g.add(&spin_row(id, "cpu_alert_percent", "CPU Alert Threshold (%)", "Sustained load across 2 polls", 50.0, 99.0, 5.0, 0, 90.0));
+            g.add(&spin_row(id, "mem_alert_percent", "Memory Alert Threshold (%)", "", 60.0, 99.0, 5.0, 0, 95.0));
+            g.add(&spin_row(id, "battery_alert_percent", "Low Battery Alert (%)", "When discharging", 5.0, 40.0, 5.0, 0, 15.0));
+            g.add(&spin_row(id, "poll_seconds", "Alert Poll Interval (s)", "", 3.0, 60.0, 1.0, 0, 10.0));
             page.add(&g);
         }
         "automation" => {
-            let g = adw::PreferencesGroup::builder().title("Automation Rules").build();
+            let g = adw::PreferencesGroup::builder().title("Engine Settings").build();
+            g.add(&spin_row(id, "poll_seconds", "Poll Interval (s)", "How often triggers are evaluated", 2.0, 60.0, 1.0, 0, 5.0));
+            page.add(&g);
+            let r = adw::PreferencesGroup::builder().title("Automation Rules").build();
             let rules = crate::modules::automation::load_rules(None);
             if rules.is_empty() {
-                g.add(&adw::ActionRow::builder().title("No automation rules configured").build());
+                r.add(&adw::ActionRow::builder().title("No automation rules configured").build());
             } else {
-                for r in rules {
-                    g.add(&adw::ActionRow::builder().title(&r.name).subtitle(&format!("When {}={}", r.trigger_type, r.trigger_value)).build());
+                for rule in rules {
+                    r.add(&adw::ActionRow::builder().title(&rule.name).subtitle(&format!("When {}={}", rule.trigger_type, rule.trigger_value)).build());
                 }
             }
+            page.add(&r);
+        }
+        "powertools" => {
+            let g = adw::PreferencesGroup::builder().title("Shortcuts & Light Switch").build();
+            g.add(&entry_row(id, "hotkey", "Cleaning Mode Shortcut", "super+alt+k"));
+            g.add(&entry_row(id, "ruler_hotkey", "Screen Ruler Shortcut", "super+shift+m"));
+            g.add(&entry_row(id, "shortcut_guide_hotkey", "Shortcut Guide Shortcut", "super+shift+slash"));
+            g.add(&entry_row(id, "zoomit_hotkey", "ZoomIt Shortcut", "super+alt+z"));
+            g.add(&spin_row(id, "cleaning_duration", "Cleaning Lock Duration (s)", "", 10.0, 300.0, 10.0, 0, 30.0));
+            g.add(&switch_row(id, "light_switch_enabled", "Auto Light/Dark Switch", "Switch theme automatically on schedule", false));
+            g.add(&entry_row(id, "light_switch_light_start", "Light Mode Start (HH:MM)", "07:00"));
+            g.add(&entry_row(id, "light_switch_dark_start", "Dark Mode Start (HH:MM)", "19:00"));
+            page.add(&g);
+        }
+        "colorpicker" => {
+            let g = adw::PreferencesGroup::builder().title("Color Picker Options").build();
+            g.add(&entry_row(id, "hotkey", "Color Picker Shortcut", "super+shift+c"));
+            g.add(&combo_row(id, "format", "Default Copy Format", "", &[("hex", "HEX (#RRGGBB)"), ("rgb", "RGB"), ("hsl", "HSL")], "hex"));
+            page.add(&g);
+        }
+        "textextractor" => {
+            let g = adw::PreferencesGroup::builder().title("Text Extractor (OCR) Options").build();
+            g.add(&entry_row(id, "hotkey", "Text Extractor Shortcut", "super+shift+t"));
+            g.add(&entry_row(id, "language", "Tesseract OCR Language", "eng"));
             page.add(&g);
         }
         _ => {}
