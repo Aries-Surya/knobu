@@ -477,13 +477,13 @@ class StatusTray:
             "Id": GLib.Variant("s", "knobu"),
             "Title": GLib.Variant("s", "Knobu"),
             "Status": GLib.Variant("s", "Active"),
-            "IconName": GLib.Variant("s", "knobu-dashboard-symbolic"),
+            "IconName": GLib.Variant("s", "io.github.Aries_Surya.Knobu"),
             "IconThemePath": GLib.Variant("s", ICONS_DIR),
             "Menu": GLib.Variant("o", MENU_PATH),
             "ItemIsMenu": GLib.Variant("b", True),
             "ToolTip": GLib.Variant(
                 "(sa(iiay)ss)",
-                ("knobu-dashboard-symbolic", [], "Knobu", f"{net.connection_name} · Private {net.private_ip}"),
+                ("io.github.Aries_Surya.Knobu", [], "Knobu", f"{net.connection_name} · Private {net.private_ip}"),
             ),
         }
         return props.get(prop)

@@ -172,9 +172,69 @@ def notice(title: str, description: str, command: str) -> Adw.PreferencesGroup:
     return group
 
 
-class ModulePage(Adw.PreferencesPage):
-    """A module's settings page with a header: big icon tile, name, description and the
-    module's on/off switch. Settings groups added below grey out while it's off."""
+class BentoPage(Gtk.ScrolledWindow):
+    """Widescreen 2-column Bento grid page matching DevOps on Cloud and System Tools."""
+
+    def __init__(self):
+        super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self._clamp = Adw.Clamp(
+            maximum_size=1440,
+            tightening_threshold=900,
+            margin_top=18,
+            margin_bottom=24,
+            margin_start=20,
+            margin_end=20,
+        )
+        self._content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        self._clamp.set_child(self._content)
+        self.set_child(self._clamp)
+
+        self._grid = Gtk.Grid(
+            column_spacing=16,
+            row_spacing=16,
+            column_homogeneous=True,
+            row_homogeneous=False,
+            hexpand=True,
+            valign=Gtk.Align.START,
+        )
+        self._grid_attached = False
+        self._cards: list[Gtk.Box] = []
+
+    def add_header(self, widget: Gtk.Widget) -> None:
+        self._content.append(widget)
+
+    def _ensure_grid(self) -> None:
+        if not self._grid_attached:
+            self._content.append(self._grid)
+            self._grid_attached = True
+
+    def add(self, group: Gtk.Widget) -> None:
+        self._ensure_grid()
+        card = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            valign=Gtk.Align.FILL,
+            hexpand=True,
+            css_classes=["card", "bento-card"],
+        )
+        card.append(group)
+        self._cards.append(card)
+        self._relayout()
+
+    def _relayout(self) -> None:
+        child = self._grid.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._grid.remove(child)
+            child = nxt
+        total = len(self._cards)
+        for idx, card in enumerate(self._cards):
+            span = 2 if (idx == total - 1 and total % 2 == 1) else 1
+            self._grid.attach(card, idx % 2, idx // 2, span, 1)
+
+
+class ModulePage(BentoPage):
+    """A module's settings page with a Bento header: big icon tile, name, description,
+    optional bypass switch, and the module's on/off switch."""
 
     def __init__(self, store: SettingsStore, module_cls, notices=(), on_toggle=None,
                  dim_when_off: bool = True):
@@ -182,9 +242,9 @@ class ModulePage(Adw.PreferencesPage):
         self.dim_when_off = dim_when_off
         self.groups: list[Gtk.Widget] = []
         for n in notices:
-            super().add(n)
+            self.add_header(n)
 
-        hero = Gtk.Box(spacing=18, css_classes=["hero"])
+        hero = Gtk.Box(spacing=16, css_classes=["card", "bento-card"])
         hero.append(tile(module_cls.icon, "large"))
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
                        valign=Gtk.Align.CENTER, hexpand=True)
@@ -192,12 +252,30 @@ class ModulePage(Adw.PreferencesPage):
         text.append(Gtk.Label(label=module_cls.description, xalign=0, wrap=True,
                               css_classes=["dim-label", "hero-subtitle"]))
         hero.append(text)
-        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER, active=store.get(module_cls.id, "enabled"),
+
+        controls = Gtk.Box(spacing=18, valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
+        if "bypass" in getattr(module_cls, "defaults", {}):
+            bp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+            bp_box.append(Gtk.Label(label="Pause Module", xalign=1, css_classes=["caption", "dim-label"]))
+            bp_sw = Gtk.Switch(
+                active=bool(store.get(module_cls.id, "bypass")),
+                halign=Gtk.Align.END,
+                tooltip_text="Temporarily pause this Knobu module and pass through to native OS behavior",
+            )
+            bp_sw.connect("notify::active", lambda sw, _p: store.set(module_cls.id, "bypass", sw.get_active()))
+            bp_box.append(bp_sw)
+            controls.append(bp_box)
+            self.groups.append(bp_box)
+
+        en_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+        en_box.append(Gtk.Label(label="Enabled", xalign=1, css_classes=["caption", "dim-label"]))
+        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER, halign=Gtk.Align.END,
+                                 active=store.get(module_cls.id, "enabled"),
                                  tooltip_text=f"Turn {module_cls.name} on or off")
-        hero.append(self.switch)
-        header = Adw.PreferencesGroup()
-        header.add(hero)
-        super().add(header)
+        en_box.append(self.switch)
+        controls.append(en_box)
+        hero.append(controls)
+        self.add_header(hero)
 
         def on_switch(switch, _pspec):
             if on_toggle:
@@ -206,16 +284,6 @@ class ModulePage(Adw.PreferencesPage):
                 store.set(module_cls.id, "enabled", switch.get_active())
             self._sync()
         self.switch.connect("notify::active", on_switch)
-
-        if "bypass" in getattr(module_cls, "defaults", {}):
-            bp_group = Adw.PreferencesGroup()
-            bp_group.add(switch_row(
-                store, module_cls.id, "bypass",
-                f"Bypass {module_cls.name}",
-                "Pass through directly to native OS behavior if troubleshooting OS conflicts",
-            ))
-            super().add(bp_group)
-            self.groups.append(bp_group)
 
     def add(self, group: Gtk.Widget) -> None:
         super().add(group)

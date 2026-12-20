@@ -221,23 +221,77 @@ def _run_cmd(cmd: list[str], timeout: int = 5) -> str | None:
         return None
 
 
+_PROTECTED_APT_PREFIXES = (
+    "linux-image", "linux-headers", "linux-modules", "linux-generic", "linux-firmware",
+    "linux-base", "linux-tools", "linux-signed", "grub-", "shim-", "fwupd", "firmware-",
+    "ubuntu-desktop", "ubuntu-minimal", "ubuntu-standard", "ubuntu-base",
+    "ubuntu-drivers", "ubuntu-session", "ubuntu-keyring", "ubuntu-release-upgrader",
+    "gnome-shell", "gnome-session", "gnome-settings-daemon", "gnome-control-center",
+    "gnome-terminal", "systemd", "dbus", "network-manager", "netplan", "openssh-",
+    "xserver-xorg", "pipewire", "wireplumber", "pulseaudio", "polkit", "policykit",
+    "nvidia-driver", "nvidia-kernel", "intel-microcode", "amd64-microcode",
+)
+
+_PROTECTED_APT_EXACT = {
+    "apt", "apt-utils", "dpkg", "base-files", "bash", "coreutils", "dash", "diffutils",
+    "efibootmgr", "findutils", "gdm3", "grep", "gzip", "hostname", "init", "kmod",
+    "libc6", "locales", "login", "mount", "ncurses-base", "passwd", "python3",
+    "python3-minimal", "python3-apt", "sed", "sudo", "tar", "tzdata", "ufw",
+    "util-linux", "ca-certificates", "gnupg", "software-properties-common",
+    "unattended-upgrades", "update-manager", "update-notifier",
+}
+
+_PROTECTED_SNAP_PREFIXES = (
+    "core", "gnome-", "gtk-common-themes", "mesa-", "icon-theme-", "sound-theme-",
+    "kf5-", "kf6-", "kde-frameworks-", "cups",
+)
+
+_PROTECTED_SNAP_EXACT = {
+    "bare", "snapd", "snapd-desktop-integration", "firmware-updater",
+    "snap-store", "desktop-security-center", "prompting-client",
+}
+
+
+def is_protected_package(name: str, source: str, essential: str = "", priority: str = "") -> bool:
+    """Return True if a package is OS-critical, system-default, or firmware-related."""
+    low = name.strip().lower()
+    src = source.strip().lower()
+    if src == "apt":
+        if essential.strip().lower() == "yes":
+            return True
+        if priority.strip().lower() in ("required", "important"):
+            return True
+        if low in _PROTECTED_APT_EXACT or low.startswith(_PROTECTED_APT_PREFIXES):
+            return True
+    elif src == "snap":
+        if low in _PROTECTED_SNAP_EXACT or low.startswith(_PROTECTED_SNAP_PREFIXES):
+            return True
+    return False
+
+
 def _list_apt() -> list[PackageInfo]:
     if not shutil.which("dpkg-query"):
         return []
     manual_out = _run_cmd(["apt-mark", "showmanual"]) or ""
     manual_set = {ln.strip() for ln in manual_out.splitlines() if ln.strip()}
-    dpkg_out = _run_cmd(["dpkg-query", "-W", "-f=${Package}\t${Version}\t${Installed-Size}\t${binary:Summary}\n"])
+    dpkg_out = _run_cmd([
+        "dpkg-query", "-W",
+        "-f=${Package}\t${Version}\t${Installed-Size}\t${Essential}\t${Priority}\t${binary:Summary}\n",
+    ])
     if not dpkg_out:
         return []
     items: list[PackageInfo] = []
     for line in dpkg_out.splitlines():
-        parts = line.split("\t", 3)
-        if len(parts) < 3:
+        parts = line.split("\t", 5)
+        if len(parts) < 5:
             continue
         name, ver, size_s = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        essential, priority = parts[3].strip(), parts[4].strip()
         if manual_set and name not in manual_set:
             continue
-        summary = parts[3].strip() if len(parts) > 3 else ""
+        if is_protected_package(name, "apt", essential=essential, priority=priority):
+            continue
+        summary = parts[5].strip() if len(parts) > 5 else ""
         items.append(PackageInfo(name, "apt", ver, int(size_s) if size_s.isdigit() else 0, summary))
     return items
 
@@ -253,6 +307,8 @@ def _list_snap() -> list[PackageInfo]:
         cols = line.split()
         if len(cols) >= 6:
             name, ver, _rev, track, pub, notes = cols[0], cols[1], cols[2], cols[3], cols[4], " ".join(cols[5:])
+            if is_protected_package(name, "snap"):
+                continue
             items.append(PackageInfo(name, "snap", ver, 0, f"{pub} ({track}) {notes}".strip()))
     return items
 
@@ -349,8 +405,8 @@ def available_package_sources() -> list[str]:
     return [src for src, (binary, _, _) in _PACKAGE_SOURCES.items() if shutil.which(binary)]
 
 
-def list_installed_packages(query: str = "", source: str = "all", limit: int = 80) -> list[PackageInfo]:
-    """List installed packages across all detected Linux sources, filtered by query/source."""
+def list_installed_packages(query: str = "", source: str = "all", limit: int = 500) -> list[PackageInfo]:
+    """List user-installed packages across detected Linux sources, filtered by query/source."""
     q = query.strip().lower()
     src_filter = source.strip().lower()
     packages: list[PackageInfo] = []
@@ -368,9 +424,11 @@ def list_installed_packages(query: str = "", source: str = "all", limit: int = 8
 
 
 def uninstall_package(package: str, source: str = "apt") -> tuple[bool, str]:
-    """Uninstall a package from the specified Linux package manager."""
+    """Uninstall a user-installed package from the specified Linux package manager."""
     if not _PKG_RE.fullmatch(package) or ".." in package:
         return False, f"Invalid package name: {package}"
+    if is_protected_package(package, source):
+        return False, f"Refusing to remove protected system package: {package}"
     spec = _PACKAGE_SOURCES.get(source.lower())
     if not spec:
         return False, f"Unsupported package source: {source}"

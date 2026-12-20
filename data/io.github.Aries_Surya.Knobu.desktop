@@ -9,7 +9,7 @@ Terminal=false
 Categories=Settings;HardwareSettings;
 Keywords=touchpad;gestures;volume;mute;keyboard;remap;awake;color;picker;ocr;text;powertoys;
 StartupNotify=true
-Actions=PickColor;ExtractText;AwakeOn;AwakeOff;
+Actions=PickColor;ExtractText;AwakeOn;AwakeOff;Quit;
 
 [Desktop Action PickColor]
 Name=Pick a Colour
@@ -26,3 +26,7 @@ Exec=knobu awake on
 [Desktop Action AwakeOff]
 Name=Stop Keeping Awake
 Exec=knobu awake off
+
+[Desktop Action Quit]
+Name=Quit Knobu
+Exec=knobu quit

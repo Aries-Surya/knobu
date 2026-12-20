@@ -9,7 +9,7 @@ from gi.repository import Adw, GLib, Gtk
 
 from knobu import config, service
 from knobu.ui.store import SettingsStore
-from knobu.ui.widgets import tile
+from knobu.ui.widgets import BentoPage, tile
 
 
 def _run_bg(work, on_done) -> None:
@@ -73,35 +73,65 @@ def systools_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         uninstall_package,
     )
 
-    page = Adw.PreferencesPage()
-    hero = Gtk.Box(spacing=18, css_classes=["hero"])
+    page = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+    clamp = Adw.Clamp(
+        maximum_size=1440,
+        tightening_threshold=900,
+        margin_top=18,
+        margin_bottom=24,
+        margin_start=20,
+        margin_end=20,
+    )
+    content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+    clamp.set_child(content_box)
+    page.set_child(clamp)
+
+    def _bento_card(widget: Gtk.Widget) -> Gtk.Box:
+        card = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            valign=Gtk.Align.FILL,
+            hexpand=True,
+            css_classes=["card", "bento-card"],
+        )
+        card.append(widget)
+        return card
+
+    hero = Gtk.Box(spacing=16, css_classes=["card", "bento-card"])
     hero.append(tile("utilities-terminal-symbolic", "large"))
     text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER, hexpand=True)
     text.append(Gtk.Label(label="System Tools", xalign=0, css_classes=["title-2"]))
     text.append(Gtk.Label(
-        label="System-level cleanup, multi-source package uninstaller, environment variables, and File Locksmith.",
+        label="System cleanup, File Locksmith, environment variables, and per-source user package management.",
         xalign=0, wrap=True, css_classes=["dim-label", "hero-subtitle"],
     ))
     hero.append(text)
-    header = Adw.PreferencesGroup()
-    header.add(hero)
-    page.add(header)
 
-    # Feature Bypass Mode
-    bp_group = Adw.PreferencesGroup()
-    bp_sw = Adw.SwitchRow(
-        use_markup=False,
-        title="Bypass System Tools Customizations",
-        subtitle="Skip syncing Knobu environment overrides when troubleshooting native OS behavior",
+    bp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
+    bp_box.append(Gtk.Label(label="Bypass Overrides", xalign=1, css_classes=["caption", "dim-label"]))
+    bp_sw = Gtk.Switch(
+        active=bool(store.data.get("systools", {}).get("bypass", False)),
+        halign=Gtk.Align.END,
+        tooltip_text="Skip syncing Knobu environment overrides when troubleshooting native OS behavior",
     )
-    bp_sw.set_active(bool(store.data.get("systools", {}).get("bypass", False)))
 
     def on_bp(sw, _p):
         store.data.setdefault("systools", {})["bypass"] = sw.get_active()
         config.save(store.data)
+
     bp_sw.connect("notify::active", on_bp)
-    bp_group.add(bp_sw)
-    page.add(bp_group)
+    bp_box.append(bp_sw)
+    hero.append(bp_box)
+    content_box.append(hero)
+
+    top_grid = Gtk.Grid(
+        column_spacing=16,
+        row_spacing=16,
+        column_homogeneous=True,
+        row_homogeneous=False,
+        hexpand=True,
+        valign=Gtk.Align.START,
+    )
+    content_box.append(top_grid)
 
     # 1. System Cleaner
     cleaner_group = Adw.PreferencesGroup(
@@ -111,12 +141,21 @@ def systools_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     cleaner_status = Adw.ActionRow(use_markup=False, title="Cleanup Status", subtitle="Ready")
     target_rows: dict[str, Adw.ActionRow] = {}
 
-    def refresh_cleaner_sizes() -> None:
+    def refresh_cleaner_sizes(*_args) -> None:
         for t in scan_cleanup_targets():
             row = target_rows.get(t.id)
             if row is not None:
                 admin_note = " (admin)" if t.requires_admin else ""
                 row.set_subtitle(f"{t.description} · {format_bytes(t.size_bytes)}{admin_note}")
+
+    cleaner_refresh_btn = Gtk.Button(
+        icon_name="view-refresh-symbolic",
+        css_classes=["flat"],
+        valign=Gtk.Align.CENTER,
+        tooltip_text="Refresh cleanup target sizes",
+    )
+    cleaner_refresh_btn.connect("clicked", refresh_cleaner_sizes)
+    cleaner_group.set_header_suffix(cleaner_refresh_btn)
 
     for t in scan_cleanup_targets():
         admin_note = " (admin)" if t.requires_admin else ""
@@ -145,64 +184,60 @@ def systools_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         cleaner_group.add(t_row)
 
     cleaner_group.add(cleaner_status)
-    page.add(cleaner_group)
+    top_grid.attach(_bento_card(cleaner_group), 0, 0, 1, 1)
 
-    # 2. Package Uninstaller
-    sources = available_package_sources()
-    pkg_group = Adw.PreferencesGroup(
-        title="Package Uninstaller",
-        description=f"Detected sources: {', '.join(s.upper() for s in sources) or 'none'}",
+    # 2. File Locksmith
+    lock_group = Adw.PreferencesGroup(
+        title="File Locksmith",
+        description="Find processes holding open handles on a file and terminate them safely.",
     )
-    src_choices = [("all", "All Sources")] + [(s, s.upper()) for s in sources]
-    src_row = Adw.ComboRow(use_markup=False, title="Package Source",
-                           model=Gtk.StringList.new([lbl for _, lbl in src_choices]))
-    pkg_group.add(src_row)
-    pkg_search = Adw.EntryRow(title="Search installed packages")
-    pkg_group.add(pkg_search)
-    pkg_rows: list[Gtk.Widget] = []
+    lock_status = Adw.ActionRow(use_markup=False, title="Target File", subtitle="Choose a file to inspect open locks")
+    lock_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+    lock_scroll = Gtk.ScrolledWindow(
+        hscrollbar_policy=Gtk.PolicyType.NEVER,
+        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        max_content_height=180,
+        min_content_height=90,
+        propagate_natural_height=True,
+        margin_top=8,
+        child=lock_list,
+    )
+    lock_rows: list[Gtk.Widget] = []
 
-    def refresh_packages(*_args) -> None:
-        q = pkg_search.get_text()
-        sel_src = src_choices[src_row.get_selected()][0]
-        for r in pkg_rows:
-            pkg_group.remove(r)
-        pkg_rows.clear()
-        pkgs = list_installed_packages(q, source=sel_src, limit=20)
-        if not pkgs:
-            empty = Adw.ActionRow(use_markup=False, title="No matching packages found")
-            pkg_group.add(empty)
-            pkg_rows.append(empty)
+    def inspect_locks(target: Path) -> None:
+        for r in lock_rows:
+            lock_list.remove(r)
+        lock_rows.clear()
+        lock_status.set_subtitle(str(target))
+        locks = find_file_locks(target)
+        if not locks:
+            empty = Adw.ActionRow(use_markup=False, title="No locking processes found",
+                                  subtitle="No readable processes hold an open file descriptor to this target")
+            lock_list.append(empty)
+            lock_rows.append(empty)
             return
-        for pkg in pkgs:
-            meta = f"{pkg.size_kb / 1024:.1f} MB" if pkg.size_kb else (pkg.version or pkg.source)
-            p_row = Adw.ActionRow(
-                use_markup=False,
-                title=f"[{pkg.source.upper()}] {pkg.name} ({meta})",
-                subtitle=pkg.summary or f"Installed via {pkg.source}",
-            )
-            rm_btn = Gtk.Button(label="Uninstall", valign=Gtk.Align.CENTER,
-                                css_classes=["pill", "destructive-action"])
+        for lk in locks[:20]:
+            r = Adw.ActionRow(use_markup=False, title=f"{lk.process} (PID {lk.pid})",
+                              subtitle=f"fd {lk.fd} · {lk.path}")
+            k_btn = Gtk.Button(label="Kill", valign=Gtk.Align.CENTER, css_classes=["pill", "destructive-action"])
 
-            def on_remove(btn, name=pkg.name, src=pkg.source, r=p_row):
-                btn.set_sensitive(False)
-                r.set_subtitle(f"Uninstalling {name} ({src})...")
-                _run_bg(lambda: uninstall_package(name, src), lambda res: (r.set_subtitle(res[1]), refresh_packages()))
+            def on_lk_kill(b, pid=lk.pid, row=r):
+                b.set_sensitive(False)
+                _run_bg(lambda: kill_process(pid), lambda res: (row.set_subtitle(res[1]), inspect_locks(target)))
 
-            rm_btn.connect("clicked", on_remove)
-            p_row.add_suffix(rm_btn)
-            pkg_group.add(p_row)
-            pkg_rows.append(p_row)
+            k_btn.connect("clicked", on_lk_kill)
+            r.add_suffix(k_btn)
+            lock_list.append(r)
+            lock_rows.append(r)
 
-    src_row.connect("notify::selected", refresh_packages)
-    pkg_search.connect("entry-activated", refresh_packages)
-    pkg_search_btn = Gtk.Button(icon_name="system-search-symbolic", css_classes=["flat"],
-                                valign=Gtk.Align.CENTER, tooltip_text="Search packages")
-    pkg_search_btn.connect("clicked", refresh_packages)
-    pkg_group.set_header_suffix(pkg_search_btn)
-    refresh_packages()
-    page.add(pkg_group)
+    lock_btn = Gtk.Button(label="Check File", valign=Gtk.Align.CENTER, css_classes=["pill"])
+    lock_btn.connect("clicked", lambda _b: _pick_single(page, "Select File to Check Locks", inspect_locks))
+    lock_status.add_suffix(lock_btn)
+    lock_group.add(lock_status)
+    lock_group.add(lock_scroll)
+    top_grid.attach(_bento_card(lock_group), 1, 0, 1, 1)
 
-    # 3. Environment Variables Manager
+    # 3. Environment Variables Manager (full-width Bento card)
     env_active, env_profiles = load_profiles()
     env_group = Adw.PreferencesGroup(
         title="Environment Variables",
@@ -218,16 +253,27 @@ def systools_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     env_group.add(env_status)
     env_group.add(env_key_in)
     env_group.add(env_val_in)
+    env_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+    env_scroll = Gtk.ScrolledWindow(
+        hscrollbar_policy=Gtk.PolicyType.NEVER,
+        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        max_content_height=200,
+        min_content_height=80,
+        propagate_natural_height=True,
+        margin_top=8,
+        child=env_list,
+    )
+    env_group.add(env_scroll)
     env_rows: list[Gtk.Widget] = []
 
     def rebuild_env() -> None:
         for r in env_rows:
-            env_group.remove(r)
+            env_list.remove(r)
         env_rows.clear()
         entries = env_profiles.get(env_active, [])
         if not entries:
             empty = Adw.ActionRow(use_markup=False, title="No custom user variables configured")
-            env_group.add(empty)
+            env_list.append(empty)
             env_rows.append(empty)
         else:
             for item in entries:
@@ -243,13 +289,13 @@ def systools_page(store: SettingsStore, _navigate) -> Gtk.Widget:
 
                 del_btn.connect("clicked", on_del)
                 r.add_suffix(del_btn)
-                env_group.add(r)
+                env_list.append(r)
                 env_rows.append(r)
 
         sys_exp = Adw.ExpanderRow(use_markup=False, title="Inherited Session Variables (Read-only)")
         for sk, sv in system_env_snapshot()[:20]:
             sys_exp.add_row(Adw.ActionRow(use_markup=False, title=sk, subtitle=sv))
-        env_group.add(sys_exp)
+        env_list.append(sys_exp)
         env_rows.append(sys_exp)
 
     def on_add_env(*_args) -> None:
@@ -281,47 +327,136 @@ def systools_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     env_add_btn.connect("clicked", on_add_env)
     env_sync_btn.connect("clicked", on_sync_env)
     rebuild_env()
-    page.add(env_group)
+    top_grid.attach(_bento_card(env_group), 0, 1, 2, 1)
 
-    # 4. File Locksmith
-    lock_group = Adw.PreferencesGroup(
-        title="File Locksmith",
-        description="Find processes holding open handles on a file and terminate them safely.",
+    # 4. Per-Source Installed Applications & Packages Bento Grid
+    sources = available_package_sources()
+    pkg_header = Adw.PreferencesGroup(
+        title="User-Installed Applications and Packages",
+        description="Separate lists per package manager. OS-critical, default, and firmware packages are hidden and protected from removal.",
     )
-    lock_status = Adw.ActionRow(use_markup=False, title="Target File", subtitle="Choose a file to inspect open locks")
-    lock_rows: list[Gtk.Widget] = []
+    pkg_search = Adw.EntryRow(title="Filter across all package sources")
+    pkg_header.add(pkg_search)
+    pkg_refresh_all = Gtk.Button(
+        icon_name="view-refresh-symbolic",
+        css_classes=["flat"],
+        valign=Gtk.Align.CENTER,
+        tooltip_text="Refresh all package lists",
+    )
+    pkg_header.set_header_suffix(pkg_refresh_all)
+    content_box.append(_bento_card(pkg_header))
 
-    def inspect_locks(target: Path) -> None:
-        for r in lock_rows:
-            lock_group.remove(r)
-        lock_rows.clear()
-        lock_status.set_subtitle(str(target))
-        locks = find_file_locks(target)
-        if not locks:
-            empty = Adw.ActionRow(use_markup=False, title="No locking processes found",
-                                  subtitle="No readable processes hold an open file descriptor to this target")
-            lock_group.add(empty)
-            lock_rows.append(empty)
-            return
-        for lk in locks[:20]:
-            r = Adw.ActionRow(use_markup=False, title=f"{lk.process} (PID {lk.pid})",
-                              subtitle=f"fd {lk.fd} · {lk.path}")
-            k_btn = Gtk.Button(label="Kill", valign=Gtk.Align.CENTER, css_classes=["pill", "destructive-action"])
+    pkg_grid = Gtk.Grid(
+        column_spacing=16,
+        row_spacing=16,
+        column_homogeneous=True,
+        row_homogeneous=False,
+        hexpand=True,
+        valign=Gtk.Align.START,
+    )
+    content_box.append(pkg_grid)
 
-            def on_lk_kill(b, pid=lk.pid, row=r):
-                b.set_sensitive(False)
-                _run_bg(lambda: kill_process(pid), lambda res: (row.set_subtitle(res[1]), inspect_locks(target)))
+    source_labels = {
+        "apt": "APT Packages",
+        "snap": "Snap Apps",
+        "flatpak": "Flatpak Apps",
+        "brew": "Homebrew Packages",
+        "pipx": "pipx Tools",
+        "npm": "Global npm Packages",
+        "cargo": "Cargo Binaries",
+    }
+    refreshers: list = []
 
-            k_btn.connect("clicked", on_lk_kill)
-            r.add_suffix(k_btn)
-            lock_group.add(r)
-            lock_rows.append(r)
+    if not sources:
+        empty_grp = Adw.PreferencesGroup(title="Packages")
+        empty_grp.add(Adw.ActionRow(use_markup=False, title="No supported package managers detected"))
+        pkg_grid.attach(_bento_card(empty_grp), 0, 0, 2, 1)
+    else:
+        for idx, src in enumerate(sources):
+            src_group = Adw.PreferencesGroup(
+                title=source_labels.get(src, src.upper()),
+                description="Loading...",
+            )
+            src_ref_btn = Gtk.Button(
+                icon_name="view-refresh-symbolic",
+                css_classes=["flat"],
+                valign=Gtk.Align.CENTER,
+                tooltip_text=f"Refresh {src.upper()} packages",
+            )
+            src_group.set_header_suffix(src_ref_btn)
 
-    lock_btn = Gtk.Button(label="Check File", valign=Gtk.Align.CENTER, css_classes=["pill"])
-    lock_btn.connect("clicked", lambda _b: _pick_single(page, "Select File to Check Locks", inspect_locks))
-    lock_status.add_suffix(lock_btn)
-    lock_group.add(lock_status)
-    page.add(lock_group)
+            src_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+            src_scroll = Gtk.ScrolledWindow(
+                hscrollbar_policy=Gtk.PolicyType.NEVER,
+                vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                max_content_height=260,
+                min_content_height=150,
+                propagate_natural_height=True,
+                margin_top=6,
+                child=src_list,
+            )
+            src_group.add(src_scroll)
+            src_rows: list[Gtk.Widget] = []
+
+            def make_refresher(source_id=src, grp=src_group, lst=src_list, row_store=src_rows, ref_btn=src_ref_btn):
+                def load_source(*_args) -> None:
+                    q = pkg_search.get_text().strip()
+                    ref_btn.set_sensitive(False)
+                    grp.set_description("Loading...")
+
+                    def done(pkgs):
+                        for r in row_store:
+                            lst.remove(r)
+                        row_store.clear()
+                        note = " · system/firmware protected" if source_id in ("apt", "snap") else ""
+                        grp.set_description(f"{len(pkgs)} package(s){note}")
+                        if not pkgs:
+                            empty = Adw.ActionRow(use_markup=False, title="No matching user-installed packages")
+                            lst.append(empty)
+                            row_store.append(empty)
+                        else:
+                            for pkg in pkgs:
+                                meta = f"{pkg.size_kb / 1024:.1f} MB" if pkg.size_kb else (pkg.version or source_id)
+                                p_row = Adw.ActionRow(
+                                    use_markup=False,
+                                    title=f"{pkg.name} ({meta})",
+                                    subtitle=pkg.summary or f"Installed via {source_id}",
+                                )
+                                rm_btn = Gtk.Button(label="Uninstall", valign=Gtk.Align.CENTER,
+                                                    css_classes=["pill", "destructive-action"])
+
+                                def on_remove(btn, name=pkg.name, s=source_id, r=p_row):
+                                    btn.set_sensitive(False)
+                                    r.set_subtitle(f"Uninstalling {name} ({s})...")
+                                    _run_bg(
+                                        lambda: uninstall_package(name, s),
+                                        lambda res: (r.set_subtitle(res[1]), load_source()),
+                                    )
+
+                                rm_btn.connect("clicked", on_remove)
+                                p_row.add_suffix(rm_btn)
+                                lst.append(p_row)
+                                row_store.append(p_row)
+                        ref_btn.set_sensitive(True)
+
+                    _run_bg(lambda: list_installed_packages(q, source=source_id, limit=500), done)
+
+                return load_source
+
+            refresher = make_refresher()
+            refreshers.append(refresher)
+            src_ref_btn.connect("clicked", refresher)
+            refresher()
+
+            span = 2 if (idx == len(sources) - 1 and len(sources) % 2 == 1) else 1
+            pkg_grid.attach(_bento_card(src_group), idx % 2, idx // 2, span, 1)
+
+    def refresh_all_sources(*_args) -> None:
+        for fn in refreshers:
+            fn()
+
+    pkg_refresh_all.connect("clicked", refresh_all_sources)
+    pkg_search.connect("entry-activated", refresh_all_sources)
 
     return page
 
@@ -352,8 +487,8 @@ def preferences_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         set_wallpaper_options,
     )
 
-    page = Adw.PreferencesPage()
-    hero = Gtk.Box(spacing=18, css_classes=["hero"])
+    page = BentoPage()
+    hero = Gtk.Box(spacing=16, css_classes=["card", "bento-card"])
     hero.append(tile("preferences-desktop-theme-symbolic", "large"))
     text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER, hexpand=True)
     text.append(Gtk.Label(label="Appearance & System", xalign=0, css_classes=["title-2"]))
@@ -362,9 +497,7 @@ def preferences_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         xalign=0, wrap=True, css_classes=["dim-label", "hero-subtitle"],
     ))
     hero.append(text)
-    header = Adw.PreferencesGroup()
-    header.add(hero)
-    page.add(header)
+    page.add_header(hero)
 
     # 1. Startup Applications Manager
     start_group = Adw.PreferencesGroup(
