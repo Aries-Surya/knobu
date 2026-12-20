@@ -57,7 +57,7 @@ from knobu.system import keys, launch, permissions
 from knobu.system.audio import system_max_volume
 from knobu.ui.store import SettingsStore
 from knobu.ui.textextractor import INSTALL_TESSERACT
-from knobu.ui.widgets import (ModulePage, app_icon, choice_row, keycaps, notice, record_shortcut,
+from knobu.ui.widgets import (BentoPage, ModulePage, app_icon, choice_row, keycaps, notice, record_shortcut,
                               shortcut_row, spin_row, switch_row, tile)
 
 
@@ -374,29 +374,40 @@ def keyboard_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     snip_add_row.add_suffix(add_snip_btn)
     snip_group.add(snip_add_row)
 
+    snip_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+    snip_scroll = Gtk.ScrolledWindow(
+        hscrollbar_policy=Gtk.PolicyType.NEVER,
+        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        max_content_height=300,
+        min_content_height=140,
+        propagate_natural_height=True,
+        margin_top=8,
+        child=snip_list,
+    )
+    snip_group.add(snip_scroll)
     snip_rows: list[Gtk.Widget] = []
 
     def rebuild_snippets():
         for r in snip_rows:
-            snip_group.remove(r)
+            snip_list.remove(r)
         snip_rows.clear()
         snippets = store.get(mid, "snippets")
         if not snippets:
-            row = Adw.ActionRow(title="No snippets defined",
+            row = Adw.ActionRow(use_markup=False, title="No snippets defined",
                                 subtitle="Type a snippet above like ';email -> you@domain.com'")
             snip_rows.append(row)
-            snip_group.add(row)
+            snip_list.append(row)
             return
 
         for item in snippets:
             trig, _, rep = item.partition("->")
-            row = Adw.ActionRow(title=trig.strip(), subtitle=rep.strip())
+            row = Adw.ActionRow(use_markup=False, title=trig.strip(), subtitle=rep.strip())
             del_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Remove",
                                  css_classes=["flat", "circular"], valign=Gtk.Align.CENTER)
             del_btn.connect("clicked", lambda _b, s=item: remove_snippet(s))
             row.add_suffix(del_btn)
             snip_rows.append(row)
-            snip_group.add(row)
+            snip_list.append(row)
 
     def remove_snippet(item: str):
         store.set(mid, "snippets", [s for s in store.get(mid, "snippets") if s != item])
@@ -596,11 +607,11 @@ def textextractor_page(store: SettingsStore, _navigate) -> Gtk.Widget:
 # ---------------------------------------------------------------------- General
 
 def general_page(store: SettingsStore, _navigate) -> Gtk.Widget:
-    page = Adw.PreferencesPage()
+    page = BentoPage()
     for n in input_notice():
-        page.add(n)
+        page.add_header(n)
 
-    hero = Gtk.Box(spacing=18, css_classes=["hero"])
+    hero = Gtk.Box(spacing=16, css_classes=["card", "bento-card"])
     hero.append(tile("knobu-general-symbolic", "large"))
     text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER,
                    hexpand=True)
@@ -609,9 +620,7 @@ def general_page(store: SettingsStore, _navigate) -> Gtk.Widget:
                                 "and remaps work everywhere.", xalign=0, wrap=True,
                           css_classes=["dim-label", "hero-subtitle"]))
     hero.append(text)
-    header = Adw.PreferencesGroup()
-    header.add(hero)
-    page.add(header)
+    page.add_header(hero)
 
     group = Adw.PreferencesGroup(title="Background service")
     status = Adw.ActionRow(title="Status")
@@ -1167,7 +1176,14 @@ def powertools_page(store: SettingsStore, _navigate) -> Gtk.Widget:
 
 def notifications_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     from knobu.modules.notifications.store import NotificationHistory
-    from knobu.modules.powertools.aws_cli import get_active_aws_profile, load_aws_profiles, set_active_aws_profile
+    from knobu.modules.powertools.aws_cli import (
+        delete_aws_profile,
+        get_active_aws_profile,
+        get_aws_profile_details,
+        load_aws_profiles,
+        save_aws_profile,
+        set_active_aws_profile,
+    )
     from knobu.modules.powertools.network import fetch_public_ip, get_network_status
 
     mid = NotificationsModule.id
@@ -1322,7 +1338,14 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         save_hosts,
         validate_host_entry,
     )
-    from knobu.modules.powertools.aws_cli import get_active_aws_profile, load_aws_profiles, set_active_aws_profile
+    from knobu.modules.powertools.aws_cli import (
+        delete_aws_profile,
+        get_active_aws_profile,
+        get_aws_profile_details,
+        load_aws_profiles,
+        save_aws_profile,
+        set_active_aws_profile,
+    )
     from knobu.modules.powertools.cron import (
         add_cron_job,
         cron_service_status,
@@ -1342,7 +1365,42 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         tcp_ping,
     )
 
-    page = Adw.PreferencesPage()
+    page = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+    clamp = Adw.Clamp(
+        maximum_size=1440,
+        tightening_threshold=900,
+        margin_top=18,
+        margin_bottom=24,
+        margin_start=20,
+        margin_end=20,
+    )
+    content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+    clamp.set_child(content_box)
+    page.set_child(clamp)
+
+    grid = Gtk.Grid(
+        column_spacing=16,
+        row_spacing=16,
+        column_homogeneous=True,
+        row_homogeneous=False,
+        hexpand=True,
+        valign=Gtk.Align.START,
+    )
+    _grid_pos = [0]
+
+    def add_grid_card(widget: Gtk.Widget) -> None:
+        card = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            valign=Gtk.Align.FILL,
+            hexpand=True,
+            css_classes=["card", "bento-card"],
+        )
+        card.append(widget)
+        idx = _grid_pos[0]
+        _grid_pos[0] += 1
+        col = idx % 2
+        row = idx // 2
+        grid.attach(card, col, row, 1, 1)
 
     def run_bg(work, on_done) -> None:
         def worker():
@@ -1350,7 +1408,7 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
             GLib.idle_add(lambda: on_done(res) and False)
         threading.Thread(target=worker, daemon=True).start()
 
-    hero = Gtk.Box(spacing=18, css_classes=["hero"])
+    hero = Gtk.Box(spacing=16, css_classes=["card", "bento-card"])
     hero.append(tile("network-server-symbolic", "large"))
     text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER, hexpand=True)
     text.append(Gtk.Label(label="DevOps on Cloud", xalign=0, css_classes=["title-2"]))
@@ -1359,100 +1417,410 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         xalign=0, wrap=True, css_classes=["dim-label", "hero-subtitle"],
     ))
     hero.append(text)
-    header = Adw.PreferencesGroup()
-    header.add(hero)
-    page.add(header)
 
-    bp_group = Adw.PreferencesGroup()
-    bp_sw = Adw.SwitchRow(
-        use_markup=False,
-        title="Bypass DevOps Cloud Overrides",
-        subtitle="Skip overwriting AWS_PROFILE / /etc/hosts changes if troubleshooting OS network state",
+    bp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
+    bp_box.append(Gtk.Label(label="Bypass Overrides", xalign=1, css_classes=["caption", "dim-label"]))
+    bp_sw = Gtk.Switch(
+        active=bool(store.data.get("devops", {}).get("bypass", False)),
+        halign=Gtk.Align.END,
+        tooltip_text="Skip overwriting AWS_PROFILE / /etc/hosts changes if troubleshooting OS network state",
     )
-    bp_sw.set_active(bool(store.data.get("devops", {}).get("bypass", False)))
     bp_sw.connect("notify::active", lambda sw, _p: (
         store.data.setdefault("devops", {}).__setitem__("bypass", sw.get_active()),
         config.save(store.data),
     ))
-    bp_group.add(bp_sw)
-    page.add(bp_group)
+    bp_box.append(bp_sw)
+    hero.append(bp_box)
+    content_box.append(hero)
+    content_box.append(grid)
 
     # 1. AWS CLI & Caller Identity
     aws_group = Adw.PreferencesGroup(title="AWS CLI and Identity")
-    active_aws = get_active_aws_profile()
-    profiles = load_aws_profiles()
-    aws_row = Adw.ActionRow(use_markup=False, title="Active AWS CLI Profile",
-                            subtitle=f"{active_aws} ({len(profiles)} configured in ~/.aws)")
-    aws_group.add(aws_row)
-    if profiles:
-        names = [p.name for p in profiles]
-        sel = Adw.ComboRow(use_markup=False, title="Switch Active AWS Profile",
-                           model=Gtk.StringList.new(names))
-        if active_aws in names:
-            sel.set_selected(names.index(active_aws))
-        def on_aws_sel(r, _p):
-            if bool(store.data.get("devops", {}).get("bypass", False)):
-                aws_row.set_subtitle("Bypass active: AWS profile switch skipped")
-                return
-            chosen = profiles[r.get_selected()]
-            ok, msg = set_active_aws_profile(chosen.name, chosen.region)
-            aws_row.set_subtitle(f"{chosen.name} — {msg}" if ok else msg)
-        sel.connect("notify::selected", on_aws_sel)
-        aws_group.add(sel)
-
-    ident_row = Adw.ActionRow(
-        use_markup=False,
-        title="AWS Caller Identity",
-        subtitle="Click Verify to inspect active Account ID and User/Role ARN",
-    )
-    verify_aws_btn = Gtk.Button(
-        icon_name="security-high-symbolic",
-        tooltip_text="Verify active AWS identity (STS)",
-        valign=Gtk.Align.CENTER,
+    aws_header_box = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+    aws_add_btn = Gtk.Button(
+        icon_name="list-add-symbolic",
         css_classes=["flat"],
+        valign=Gtk.Align.CENTER,
+        tooltip_text="Add AWS CLI profile",
     )
-    def on_verify_aws(_b):
-        ident_row.set_subtitle("Checking AWS STS...")
-        def worker():
-            ident = get_aws_caller_identity()
-            msg = f"Error: {ident['error']}" if "error" in ident else f"Account {ident.get('Account')} · {ident.get('Arn')}"
-            GLib.idle_add(lambda: (ident_row.set_subtitle(msg), False)[1])
-        threading.Thread(target=worker, daemon=True).start()
-    verify_aws_btn.connect("clicked", on_verify_aws)
-    ident_row.add_suffix(verify_aws_btn)
-    aws_group.add(ident_row)
-    page.add(aws_group)
+    aws_refresh_btn = Gtk.Button(
+        icon_name="view-refresh-symbolic",
+        css_classes=["flat"],
+        valign=Gtk.Align.CENTER,
+        tooltip_text="Refresh AWS CLI profiles",
+    )
+    aws_header_box.append(aws_add_btn)
+    aws_header_box.append(aws_refresh_btn)
+    aws_group.set_header_suffix(aws_header_box)
+    aws_rows: list[Gtk.Widget] = []
+
+    def _dialog_size(max_w: int, max_h: int) -> tuple[int, int]:
+        parent = page.get_root()
+        if parent is not None:
+            pw = parent.get_width() or max_w
+            ph = parent.get_height() or max_h
+            return (min(max_w, max(440, int(pw * 0.86))), min(max_h, max(420, int(ph * 0.86))))
+        return (max_w, max_h)
+
+    def _present_dialog(dlg) -> None:
+        parent = page.get_root()
+        if parent is not None:
+            dlg.present(parent)
+
+    def open_aws_profile_view(profile_name: str) -> None:
+        details = get_aws_profile_details(profile_name)
+        if not details:
+            return
+        w, h = _dialog_size(780, 520)
+        dlg = Adw.Dialog(title=f"AWS Profile: {profile_name}", content_width=w, content_height=h)
+        view = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        edit_btn = Gtk.Button(label="Edit Profile", css_classes=["suggested-action"])
+        edit_btn.connect("clicked", lambda _b: (dlg.close(), open_aws_profile_form(profile_name)))
+        hb.pack_end(edit_btn)
+        view.add_top_bar(hb)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        clamp_d = Adw.Clamp(maximum_size=900, tightening_threshold=620,
+                            margin_top=14, margin_bottom=20, margin_start=18, margin_end=18)
+        rows_data = [
+            ("Profile Name", str(details.get("name") or "")),
+            ("Region", str(details.get("region") or "Not set")),
+            ("Output Format", str(details.get("output") or "Not set")),
+            ("Access Key ID", str(details.get("access_key_id_masked") or "Not set")),
+            ("Secret Access Key", "Configured (hidden)" if details.get("has_keys") else "Not set"),
+            ("Session Token", "Configured (hidden)" if details.get("has_session_token") else "Not set"),
+            ("Role ARN", str(details.get("role_arn") or "Not set")),
+            ("Source Profile", str(details.get("source_profile") or "Not set")),
+            ("SSO Start URL", str(details.get("sso_start_url") or "Not set")),
+            ("SSO Region", str(details.get("sso_region") or "Not set")),
+            ("SSO Account ID", str(details.get("sso_account_id") or "Not set")),
+            ("SSO Role Name", str(details.get("sso_role_name") or "Not set")),
+        ]
+        view_grid = Gtk.FlowBox(
+            selection_mode=Gtk.SelectionMode.NONE,
+            min_children_per_line=1,
+            max_children_per_line=2,
+            column_spacing=16,
+            row_spacing=12,
+            homogeneous=True,
+            valign=Gtk.Align.START,
+        )
+        for label, val in rows_data:
+            g = Adw.PreferencesGroup()
+            g.add(Adw.ActionRow(use_markup=False, title=label, subtitle=val))
+            view_grid.append(Gtk.FlowBoxChild(child=g, focusable=False))
+        clamp_d.set_child(view_grid)
+        scroll.set_child(clamp_d)
+        view.set_content(scroll)
+        dlg.set_child(view)
+        _present_dialog(dlg)
+
+    def open_aws_profile_form(edit_name: str = "") -> None:
+        is_edit = bool(edit_name)
+        details = get_aws_profile_details(edit_name) if is_edit else {}
+        details = details or {}
+
+        w, h = _dialog_size(900, 660)
+        dlg = Adw.Dialog(
+            title="Edit AWS Profile" if is_edit else "Add AWS Profile",
+            content_width=w,
+            content_height=h,
+        )
+        view = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        save_btn = Gtk.Button(label="Save", css_classes=["suggested-action"])
+        cancel_btn = Gtk.Button(label="Cancel")
+        cancel_btn.connect("clicked", lambda _b: dlg.close())
+        hb.pack_start(cancel_btn)
+        hb.pack_end(save_btn)
+        view.add_top_bar(hb)
+
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        clamp_d = Adw.Clamp(maximum_size=1020, tightening_threshold=700,
+                            margin_top=14, margin_bottom=20, margin_start=18, margin_end=18)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+
+        err_lbl = Gtk.Label(xalign=0, wrap=True, css_classes=["error"], visible=False)
+        box.append(err_lbl)
+
+        form_grid = Gtk.Grid(
+            column_spacing=18,
+            row_spacing=16,
+            column_homogeneous=True,
+            row_homogeneous=False,
+            hexpand=True,
+            valign=Gtk.Align.START,
+        )
+
+        basic_grp = Adw.PreferencesGroup(title="General")
+        name_row = Adw.EntryRow(title="Profile Name")
+        name_row.set_text(str(details.get("name", "")))
+        region_row = Adw.EntryRow(title="Default Region (e.g. us-east-1)")
+        region_row.set_text(str(details.get("region", "")))
+        outputs = ["", "json", "yaml", "text", "table"]
+        output_row = Adw.ComboRow(title="Output Format", model=Gtk.StringList.new(["(default)", "json", "yaml", "text", "table"]))
+        cur_out = str(details.get("output", "")).lower()
+        if cur_out in outputs:
+            output_row.set_selected(outputs.index(cur_out))
+        basic_grp.add(name_row)
+        basic_grp.add(region_row)
+        basic_grp.add(output_row)
+        form_grid.attach(basic_grp, 0, 0, 1, 1)
+
+        creds_desc = "Leave blank to keep existing credentials." if is_edit and details.get("has_keys") else "Stored in ~/.aws/credentials with 0600 permissions."
+        creds_grp = Adw.PreferencesGroup(title="Access Keys (Optional)", description=creds_desc)
+        ak_row = Adw.EntryRow(title="AWS Access Key ID")
+        sk_row = Adw.PasswordEntryRow(title="AWS Secret Access Key")
+        st_row = Adw.PasswordEntryRow(title="AWS Session Token (Optional)")
+        creds_grp.add(ak_row)
+        creds_grp.add(sk_row)
+        creds_grp.add(st_row)
+        form_grid.attach(creds_grp, 1, 0, 1, 1)
+
+        role_grp = Adw.PreferencesGroup(title="IAM Role Assumption (Optional)")
+        role_row = Adw.EntryRow(title="Role ARN")
+        role_row.set_text(str(details.get("role_arn", "")))
+        src_row = Adw.EntryRow(title="Source Profile")
+        src_row.set_text(str(details.get("source_profile", "")))
+        role_grp.add(role_row)
+        role_grp.add(src_row)
+        form_grid.attach(role_grp, 0, 1, 1, 1)
+
+        sso_grp = Adw.PreferencesGroup(title="AWS SSO / IAM Identity Center (Optional)")
+        sso_url_row = Adw.EntryRow(title="SSO Start URL")
+        sso_url_row.set_text(str(details.get("sso_start_url", "")))
+        sso_reg_row = Adw.EntryRow(title="SSO Region")
+        sso_reg_row.set_text(str(details.get("sso_region", "")))
+        sso_acc_row = Adw.EntryRow(title="SSO Account ID")
+        sso_acc_row.set_text(str(details.get("sso_account_id", "")))
+        sso_role_row = Adw.EntryRow(title="SSO Role Name")
+        sso_role_row.set_text(str(details.get("sso_role_name", "")))
+        sso_grp.add(sso_url_row)
+        sso_grp.add(sso_reg_row)
+        sso_grp.add(sso_acc_row)
+        sso_grp.add(sso_role_row)
+        form_grid.attach(sso_grp, 1, 1, 1, 1)
+
+        box.append(form_grid)
+
+        def on_save(_b) -> None:
+            out_idx = output_row.get_selected()
+            out_val = outputs[out_idx] if 0 <= out_idx < len(outputs) else ""
+            ok, msg = save_aws_profile(
+                name_row.get_text(),
+                region=region_row.get_text(),
+                output=out_val,
+                access_key_id=ak_row.get_text(),
+                secret_access_key=sk_row.get_text(),
+                session_token=st_row.get_text(),
+                role_arn=role_row.get_text(),
+                source_profile=src_row.get_text(),
+                sso_start_url=sso_url_row.get_text(),
+                sso_region=sso_reg_row.get_text(),
+                sso_account_id=sso_acc_row.get_text(),
+                sso_role_name=sso_role_row.get_text(),
+                original_name=edit_name,
+            )
+            if not ok:
+                err_lbl.set_text(msg)
+                err_lbl.set_visible(True)
+                return
+            dlg.close()
+            refresh_aws(status_msg=msg)
+
+        save_btn.connect("clicked", on_save)
+        clamp_d.set_child(box)
+        scroll.set_child(clamp_d)
+        view.set_content(scroll)
+        dlg.set_child(view)
+        _present_dialog(dlg)
+
+    def confirm_delete_aws_profile(profile_name: str) -> None:
+        alert = Adw.AlertDialog(
+            heading=f"Delete AWS profile '{profile_name}'?",
+            body="This removes the profile from ~/.aws/config and ~/.aws/credentials.",
+        )
+        alert.add_response("cancel", "Cancel")
+        alert.add_response("delete", "Delete")
+        alert.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        alert.set_default_response("cancel")
+        alert.set_close_response("cancel")
+
+        def on_resp(_d, resp: str) -> None:
+            if resp == "delete":
+                _ok, msg = delete_aws_profile(profile_name)
+                refresh_aws(status_msg=msg)
+
+        alert.connect("response", on_resp)
+        _present_dialog(alert)
+
+    def refresh_aws(*_args, status_msg: str = "") -> None:
+        for r in aws_rows:
+            aws_group.remove(r)
+        aws_rows.clear()
+
+        active_aws = get_active_aws_profile()
+        profiles = load_aws_profiles()
+        sub = status_msg or f"{active_aws} ({len(profiles)} configured in ~/.aws)"
+        aws_row = Adw.ActionRow(use_markup=False, title="Active AWS CLI Profile", subtitle=sub)
+        aws_group.add(aws_row)
+        aws_rows.append(aws_row)
+        if profiles:
+            names = [p.name for p in profiles]
+            sel = Adw.ComboRow(use_markup=False, title="Switch Active AWS Profile",
+                               model=Gtk.StringList.new(names))
+            if active_aws in names:
+                sel.set_selected(names.index(active_aws))
+
+            def on_aws_sel(r, _p, _profiles=profiles, _aws_row=aws_row):
+                if bool(store.data.get("devops", {}).get("bypass", False)):
+                    _aws_row.set_subtitle("Bypass active: AWS profile switch skipped")
+                    return
+                chosen = _profiles[r.get_selected()]
+                ok, msg = set_active_aws_profile(chosen.name, chosen.region)
+                _aws_row.set_subtitle(f"{chosen.name} — {msg}" if ok else msg)
+
+            sel.connect("notify::selected", on_aws_sel)
+            aws_group.add(sel)
+            aws_rows.append(sel)
+
+            manage_exp = Adw.ExpanderRow(
+                use_markup=False,
+                title="Manage Configured Profiles",
+                subtitle=f"{len(profiles)} profile(s) — view, edit, or delete",
+            )
+            for p in profiles:
+                tags = []
+                if p.name == active_aws:
+                    tags.append("active")
+                if p.region:
+                    tags.append(p.region)
+                if p.has_keys:
+                    tags.append("keys")
+                if p.has_sso:
+                    tags.append("SSO")
+                if p.role_arn:
+                    tags.append("role")
+                prow = Adw.ActionRow(
+                    use_markup=False,
+                    title=p.name,
+                    subtitle=" · ".join(tags) if tags else "Configured",
+                )
+                view_b = Gtk.Button(
+                    icon_name="dialog-information-symbolic",
+                    css_classes=["flat", "circular"],
+                    valign=Gtk.Align.CENTER,
+                    tooltip_text=f"View {p.name}",
+                )
+                view_b.connect("clicked", lambda _b, n=p.name: open_aws_profile_view(n))
+                edit_b = Gtk.Button(
+                    icon_name="document-edit-symbolic",
+                    css_classes=["flat", "circular"],
+                    valign=Gtk.Align.CENTER,
+                    tooltip_text=f"Edit {p.name}",
+                )
+                edit_b.connect("clicked", lambda _b, n=p.name: open_aws_profile_form(n))
+                del_b = Gtk.Button(
+                    icon_name="user-trash-symbolic",
+                    css_classes=["flat", "circular"],
+                    valign=Gtk.Align.CENTER,
+                    tooltip_text=f"Delete {p.name}",
+                )
+                del_b.connect("clicked", lambda _b, n=p.name: confirm_delete_aws_profile(n))
+                prow.add_suffix(view_b)
+                prow.add_suffix(edit_b)
+                prow.add_suffix(del_b)
+                manage_exp.add_row(prow)
+            aws_group.add(manage_exp)
+            aws_rows.append(manage_exp)
+
+        ident_row = Adw.ActionRow(
+            use_markup=False,
+            title="AWS Caller Identity",
+            subtitle="Click Verify to inspect active Account ID and User/Role ARN",
+        )
+        verify_aws_btn = Gtk.Button(
+            icon_name="security-high-symbolic",
+            tooltip_text="Verify active AWS identity (STS)",
+            valign=Gtk.Align.CENTER,
+            css_classes=["flat"],
+        )
+
+        def on_verify_aws(_b, _ident_row=ident_row):
+            _ident_row.set_subtitle("Checking AWS STS...")
+
+            def worker():
+                ident = get_aws_caller_identity()
+                msg = f"Error: {ident['error']}" if "error" in ident else f"Account {ident.get('Account')} · {ident.get('Arn')}"
+                GLib.idle_add(lambda: (_ident_row.set_subtitle(msg), False)[1])
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        verify_aws_btn.connect("clicked", on_verify_aws)
+        ident_row.add_suffix(verify_aws_btn)
+        aws_group.add(ident_row)
+        aws_rows.append(ident_row)
+
+    aws_add_btn.connect("clicked", lambda _b: open_aws_profile_form(""))
+    aws_refresh_btn.connect("clicked", refresh_aws)
+    refresh_aws()
+    add_grid_card(aws_group)
 
     # 2. Containers & Kubernetes Context
     infra_group = Adw.PreferencesGroup(title="Kubernetes and Containers")
-    cur_kube, all_kubes = get_kube_contexts()
-    if all_kubes:
-        kube_row = Adw.ComboRow(use_markup=False, title="Active Kubernetes Context",
-                                subtitle=f"Active: {cur_kube}" if cur_kube else "Select context",
-                                model=Gtk.StringList.new(all_kubes))
-        if cur_kube in all_kubes:
-            kube_row.set_selected(all_kubes.index(cur_kube))
-        def on_kube_sel(r, _p):
-            ctx = all_kubes[r.get_selected()]
-            ok, msg = switch_kube_context(ctx)
-            r.set_subtitle(f"Active: {ctx}" if ok else msg)
-        kube_row.connect("notify::selected", on_kube_sel)
-        infra_group.add(kube_row)
-    else:
-        infra_group.add(Adw.ActionRow(use_markup=False, title="Kubernetes Context",
-                                      subtitle="No active kubectl contexts configured"))
+    infra_refresh_btn = Gtk.Button(
+        icon_name="view-refresh-symbolic",
+        css_classes=["flat"],
+        valign=Gtk.Align.CENTER,
+        tooltip_text="Refresh Kubernetes contexts and Docker containers",
+    )
+    infra_group.set_header_suffix(infra_refresh_btn)
+    infra_rows: list[Gtk.Widget] = []
 
-    conts = get_docker_containers()
-    if not conts:
-        infra_group.add(Adw.ActionRow(use_markup=False, title="Docker Containers", subtitle="No active Docker containers"))
-    else:
-        for c in conts[:8]:
-            crow = Adw.ActionRow(use_markup=False, title=f"{c.name} ({c.image})", subtitle=f"{c.status} · {c.ports or 'no ports'}")
-            stop_b = Gtk.Button(label="Stop", valign=Gtk.Align.CENTER, css_classes=["pill"])
-            stop_b.connect("clicked", lambda b, cid=c.id, row=crow: (b.set_sensitive(False), run_bg(lambda: stop_docker_container(cid), lambda res: row.set_subtitle(res[1]))))
-            crow.add_suffix(stop_b)
-            infra_group.add(crow)
-    page.add(infra_group)
+    def refresh_infra(*_args) -> None:
+        for r in infra_rows:
+            infra_group.remove(r)
+        infra_rows.clear()
+
+        cur_kube, all_kubes = get_kube_contexts()
+        if all_kubes:
+            kube_row = Adw.ComboRow(use_markup=False, title="Active Kubernetes Context",
+                                    subtitle=f"Active: {cur_kube}" if cur_kube else "Select context",
+                                    model=Gtk.StringList.new(all_kubes))
+            if cur_kube in all_kubes:
+                kube_row.set_selected(all_kubes.index(cur_kube))
+
+            def on_kube_sel(r, _p, _all_kubes=all_kubes):
+                ctx = _all_kubes[r.get_selected()]
+                ok, msg = switch_kube_context(ctx)
+                r.set_subtitle(f"Active: {ctx}" if ok else msg)
+
+            kube_row.connect("notify::selected", on_kube_sel)
+            infra_group.add(kube_row)
+            infra_rows.append(kube_row)
+        else:
+            empty_kube = Adw.ActionRow(use_markup=False, title="Kubernetes Context",
+                                       subtitle="No active kubectl contexts configured")
+            infra_group.add(empty_kube)
+            infra_rows.append(empty_kube)
+
+        conts = get_docker_containers()
+        if not conts:
+            empty_cont = Adw.ActionRow(use_markup=False, title="Docker Containers", subtitle="No active Docker containers")
+            infra_group.add(empty_cont)
+            infra_rows.append(empty_cont)
+        else:
+            for c in conts[:8]:
+                crow = Adw.ActionRow(use_markup=False, title=f"{c.name} ({c.image})", subtitle=f"{c.status} · {c.ports or 'no ports'}")
+                stop_b = Gtk.Button(label="Stop", valign=Gtk.Align.CENTER, css_classes=["pill"])
+                stop_b.connect("clicked", lambda b, cid=c.id, row=crow: (b.set_sensitive(False), run_bg(lambda: stop_docker_container(cid), lambda res: row.set_subtitle(res[1]))))
+                crow.add_suffix(stop_b)
+                infra_group.add(crow)
+                infra_rows.append(crow)
+
+    infra_refresh_btn.connect("clicked", refresh_infra)
+    refresh_infra()
+    add_grid_card(infra_group)
 
     # 3. Port Manager (Relocated to DevOps on Cloud)
     port_group = Adw.PreferencesGroup(
@@ -1465,12 +1833,24 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
 
     port_filter = Adw.EntryRow(title="Filter by port or process")
     port_group.add(port_filter)
+
+    port_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+    port_scroll = Gtk.ScrolledWindow(
+        hscrollbar_policy=Gtk.PolicyType.NEVER,
+        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        max_content_height=320,
+        min_content_height=180,
+        propagate_natural_height=True,
+        margin_top=8,
+        child=port_list,
+    )
+    port_group.add(port_scroll)
     port_rows: list[Gtk.Widget] = []
 
     def refresh_ports(*_args) -> None:
         q = port_filter.get_text().strip().lower()
         for r in port_rows:
-            port_group.remove(r)
+            port_list.remove(r)
         port_rows.clear()
 
         entries = [
@@ -1479,7 +1859,7 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         ]
         if not entries:
             empty = Adw.ActionRow(use_markup=False, title="No matching listening ports")
-            port_group.add(empty)
+            port_list.append(empty)
             port_rows.append(empty)
             return
 
@@ -1498,13 +1878,13 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
                     run_bg(lambda: kill_process(pid), lambda res: (r.set_subtitle(res[1]), refresh_ports()))
                 kill_btn.connect("clicked", on_kill)
                 row.add_suffix(kill_btn)
-            port_group.add(row)
+            port_list.append(row)
             port_rows.append(row)
 
     port_refresh_btn.connect("clicked", refresh_ports)
     port_filter.connect("changed", refresh_ports)
     refresh_ports()
-    page.add(port_group)
+    add_grid_card(port_group)
 
     # 4. Hosts File Editor (Relocated to DevOps on Cloud)
     host_entries, host_preserved = load_hosts()
@@ -1512,6 +1892,13 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         title="Hosts File Editor",
         description="Toggle or add /etc/hosts domain mappings safely with automatic backup.",
     )
+    hosts_refresh_btn = Gtk.Button(
+        icon_name="view-refresh-symbolic",
+        css_classes=["flat"],
+        valign=Gtk.Align.CENTER,
+        tooltip_text="Refresh /etc/hosts entries",
+    )
+    hosts_group.set_header_suffix(hosts_refresh_btn)
     hosts_status = Adw.ActionRow(use_markup=False, title="/etc/hosts", subtitle=f"{len(host_entries)} entries loaded")
     hosts_save_btn = Gtk.Button(label="Save /etc/hosts", valign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
     hosts_status.add_suffix(hosts_save_btn)
@@ -1523,11 +1910,22 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     h_name_in.add_suffix(h_add_btn)
     hosts_group.add(h_ip_in)
     hosts_group.add(h_name_in)
+    host_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+    host_scroll = Gtk.ScrolledWindow(
+        hscrollbar_policy=Gtk.PolicyType.NEVER,
+        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        max_content_height=220,
+        min_content_height=140,
+        propagate_natural_height=True,
+        margin_top=8,
+        child=host_list,
+    )
+    hosts_group.add(host_scroll)
     host_rows: list[Gtk.Widget] = []
 
     def rebuild_hosts() -> None:
         for r in host_rows:
-            hosts_group.remove(r)
+            host_list.remove(r)
         host_rows.clear()
         for entry in host_entries[:25]:
             sub = f"{' '.join(entry.hosts)}{(' · #' + entry.comment) if entry.comment else ''}"
@@ -1541,7 +1939,7 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
                 rebuild_hosts()
             del_b.connect("clicked", on_h_del)
             r.add_suffix(del_b)
-            hosts_group.add(r)
+            host_list.append(r)
             host_rows.append(r)
 
     def on_add_host(*_args) -> None:
@@ -1564,10 +1962,17 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         run_bg(lambda: save_hosts(host_entries, host_preserved),
                lambda res: hosts_status.set_subtitle(res[1]))
 
+    def refresh_hosts(*_args) -> None:
+        nonlocal host_entries, host_preserved
+        host_entries, host_preserved = load_hosts()
+        hosts_status.set_subtitle(f"{len(host_entries)} entries loaded")
+        rebuild_hosts()
+
+    hosts_refresh_btn.connect("clicked", refresh_hosts)
     h_add_btn.connect("clicked", on_add_host)
     hosts_save_btn.connect("clicked", on_save_hosts)
     rebuild_hosts()
-    page.add(hosts_group)
+    add_grid_card(hosts_group)
 
     # 5. Network & DevOps Diagnostics
     diag_group = Adw.PreferencesGroup(
@@ -1576,7 +1981,7 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     )
 
     dns_row = Adw.ActionRow(use_markup=False, title="DNS Lookup", subtitle="Query A, AAAA, CNAME, MX records")
-    dns_entry = Gtk.Entry(placeholder_text="domain (e.g. google.com)", valign=Gtk.Align.CENTER, width_request=220)
+    dns_entry = Gtk.Entry(placeholder_text="domain (e.g. google.com)", valign=Gtk.Align.CENTER, width_request=170)
     dns_btn = Gtk.Button(icon_name="system-search-symbolic", tooltip_text="Query DNS", valign=Gtk.Align.CENTER, css_classes=["flat"])
     def on_dns(_b):
         dom = dns_entry.get_text().strip()
@@ -1594,7 +1999,7 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     diag_group.add(dns_row)
 
     ssl_row = Adw.ActionRow(use_markup=False, title="SSL/TLS Certificate", subtitle="Check certificate expiration and issuer")
-    ssl_entry = Gtk.Entry(placeholder_text="host (e.g. github.com)", valign=Gtk.Align.CENTER, width_request=220)
+    ssl_entry = Gtk.Entry(placeholder_text="host (e.g. github.com)", valign=Gtk.Align.CENTER, width_request=170)
     ssl_btn = Gtk.Button(icon_name="channel-secure-symbolic", tooltip_text="Inspect SSL", valign=Gtk.Align.CENTER, css_classes=["flat"])
     def on_ssl(_b):
         host = ssl_entry.get_text().strip()
@@ -1613,7 +2018,7 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     diag_group.add(ssl_row)
 
     ping_row = Adw.ActionRow(use_markup=False, title="TCP Port Reachability", subtitle="Probe host:port latency")
-    ping_entry = Gtk.Entry(placeholder_text="host:port (e.g. github.com:443)", valign=Gtk.Align.CENTER, width_request=220)
+    ping_entry = Gtk.Entry(placeholder_text="host:port (e.g. github.com:443)", valign=Gtk.Align.CENTER, width_request=170)
     ping_btn = Gtk.Button(icon_name="network-transmit-receive-symbolic", tooltip_text="Ping TCP port", valign=Gtk.Align.CENTER, css_classes=["flat"])
     def on_ping(_b):
         raw = ping_entry.get_text().strip()
@@ -1632,7 +2037,7 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     diag_group.add(ping_row)
 
     cidr_row = Adw.ActionRow(use_markup=False, title="CIDR Subnet Calculator", subtitle="Calculate network mask, broadcast, and usable host capacity")
-    cidr_entry = Gtk.Entry(placeholder_text="CIDR (e.g. 10.0.0.0/16)", valign=Gtk.Align.CENTER, width_request=220)
+    cidr_entry = Gtk.Entry(placeholder_text="CIDR (e.g. 10.0.0.0/16)", valign=Gtk.Align.CENTER, width_request=170)
     cidr_btn = Gtk.Button(icon_name="accessories-calculator-symbolic", tooltip_text="Calculate", valign=Gtk.Align.CENTER, css_classes=["flat"])
     def on_cidr(_b):
         c_str = cidr_entry.get_text().strip()
@@ -1646,7 +2051,7 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     cidr_row.add_suffix(cidr_entry)
     cidr_row.add_suffix(cidr_btn)
     diag_group.add(cidr_row)
-    page.add(diag_group)
+    add_grid_card(diag_group)
 
     # 6. Local Cron Jobs & Scheduler
     cron_active, cron_msg = cron_service_status()
@@ -1654,6 +2059,13 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
         title="Local Cron Jobs and Scheduler",
         description=f"Cron Daemon: {'Running' if cron_active else 'Inactive'} ({cron_msg})",
     )
+    cron_refresh_btn = Gtk.Button(
+        icon_name="view-refresh-symbolic",
+        css_classes=["flat"],
+        valign=Gtk.Align.CENTER,
+        tooltip_text="Refresh cron daemon status and jobs",
+    )
+    cron_group.set_header_suffix(cron_refresh_btn)
     cron_sched = Adw.EntryRow(title="Schedule (e.g. 0 12 * * * or @daily)")
     cron_cmd = Adw.EntryRow(title="Command (e.g. /path/to/backup.sh)")
     cron_comment = Adw.EntryRow(title="Description (optional)")
@@ -1705,9 +2117,15 @@ def devops_page(store: SettingsStore, _navigate) -> Gtk.Widget:
             cron_comment.set_text("")
             rebuild_cron()
 
+    def refresh_cron(*_args) -> None:
+        active, msg = cron_service_status()
+        cron_group.set_description(f"Cron Daemon: {'Running' if active else 'Inactive'} ({msg})")
+        rebuild_cron()
+
+    cron_refresh_btn.connect("clicked", refresh_cron)
     cron_add_btn.connect("clicked", on_add_cron)
     rebuild_cron()
-    page.add(cron_group)
+    add_grid_card(cron_group)
 
     return page
 
@@ -1999,42 +2417,11 @@ def windows_page(store: SettingsStore, _navigate) -> Gtk.Widget:
 
 
 def sysmon_page(store: SettingsStore, _navigate) -> Gtk.Widget:
+    from knobu.ui.sysmon_view import build_sysmon_dashboard
+
     mid = SystemMonitorModule.id
     page = ModulePage(store, SystemMonitorModule)
-
-    live_group = Adw.PreferencesGroup(
-        title="Live Hardware Metrics",
-        description="Real-time CPU, per-core load, memory pressure, thermal sensors, and network throughput.",
-    )
-    cpu_row = Adw.ActionRow(use_markup=False, title="CPU Load", subtitle="Measuring...")
-    mem_row = Adw.ActionRow(use_markup=False, title="Memory Usage", subtitle="Measuring...")
-    temp_row = Adw.ActionRow(use_markup=False, title="Thermal Peak", subtitle="Measuring...")
-    net_row = Adw.ActionRow(use_markup=False, title="Network Throughput", subtitle="Measuring...")
-    bat_row = Adw.ActionRow(use_markup=False, title="Power and Battery", subtitle="Measuring...")
-
-    def refresh_metrics(*_args) -> None:
-        def worker():
-            m = collect_metrics(sample_sec=0.15)
-            cores_str = " ".join(f"{c:.0f}%" for c in m.per_core[:8])
-            GLib.idle_add(lambda: (
-                cpu_row.set_subtitle(f"{m.cpu_percent:.1f}% (Cores: {cores_str})"),
-                mem_row.set_subtitle(f"{m.mem_used_gb:.2f} / {m.mem_total_gb:.2f} GB ({m.mem_percent:.1f}%)"),
-                temp_row.set_subtitle(f"{m.max_temp_c:.1f} °C"),
-                net_row.set_subtitle(f"Down: {m.net_rx_kbps:.1f} KB/s · Up: {m.net_tx_kbps:.1f} KB/s"),
-                bat_row.set_subtitle(f"{m.battery_percent}% ({'AC Connected' if m.ac_online else 'Discharging'})"),
-                False,
-            )[-1])
-        threading.Thread(target=worker, daemon=True).start()
-
-    ref_row = Adw.ActionRow(use_markup=False, title="Sample Hardware", subtitle="Re-poll live CPU, RAM, and sensors")
-    ref_b = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"])
-    ref_b.connect("clicked", refresh_metrics)
-    ref_row.add_suffix(ref_b)
-
-    for r in (cpu_row, mem_row, temp_row, net_row, bat_row, ref_row):
-        live_group.add(r)
-    refresh_metrics()
-    page.add(live_group)
+    page.add_header(build_sysmon_dashboard(page))
 
     alert_group = Adw.PreferencesGroup(
         title="Health Alerts and Tray Metrics",

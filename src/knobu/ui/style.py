@@ -32,6 +32,15 @@ row:selected .tile { background-color: @accent_bg_color; color: @accent_fg_color
   border-radius: 16px;
   transition: box-shadow 150ms ease;
 }
+.bento-card {
+  padding: 16px 18px;
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px alpha(@window_fg_color, 0.08);
+  transition: box-shadow 150ms ease;
+}
+.bento-card:hover {
+  box-shadow: inset 0 0 0 1px alpha(@window_fg_color, 0.16);
+}
 /* The grid cells are invisible: only the card itself reacts to hover and focus. */
 flowbox.module-grid > flowboxchild,
 flowbox.module-grid > flowboxchild:hover,

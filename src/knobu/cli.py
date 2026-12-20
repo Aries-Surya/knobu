@@ -69,6 +69,7 @@ def main() -> None:
     sub.add_parser("status", help="show whether the background service is running")
     sub.add_parser("enable", help="start the background service now and at every login")
     sub.add_parser("disable", help="stop the background service and remove it from login")
+    sub.add_parser("quit", help="quit the Knobu app and stop the background service")
     p = sub.add_parser("awake", help="keep the computer awake: on, off, or a duration (30m, 2h)")
     p.add_argument("state", help="on | off | DURATION")
     sub.add_parser("pick-color", help="pick a colour from the screen")
@@ -149,6 +150,29 @@ def main() -> None:
         from knobu import service
         service.uninstall_unit()
         print("Knobu is stopped and removed from login.")
+    elif args.command == "quit":
+        import subprocess
+        from gi.repository import Gio, GLib
+        from knobu import APP_ID, service
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            obj_path = "/" + APP_ID.replace(".", "/")
+            bus.call_sync(
+                APP_ID,
+                obj_path,
+                "org.gtk.Actions",
+                "Activate",
+                GLib.Variant("(sava{sv})", ("quit", [], {})),
+                None,
+                Gio.DBusCallFlags.NONE,
+                1500,
+                None,
+            )
+        except Exception:
+            pass
+        if service.is_active():
+            subprocess.run(["systemctl", "--user", "stop", "knobu.service"], check=False)
+        print("Knobu quit.")
     elif args.command == "awake":
         try:
             awake(args.state.lower())
