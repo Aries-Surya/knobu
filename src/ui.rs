@@ -364,7 +364,7 @@ fn combo_row(mid: &str, key: &str, title: &str, subtitle: &str, options: &[(&str
 }
 
 pub fn run() -> i32 {
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    let app = adw::Application::builder().application_id(crate::app_id()).build();
     app.connect_startup(|_| apply_style());
     app.connect_activate(|app| build_main_window(app).present());
     app.run_with_args::<&str>(&[]).into()
@@ -1498,7 +1498,7 @@ pub fn run_command_bar() -> i32 {
     "#;
 
     let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.CommandBar"))
+        .application_id(&format!("{}.CommandBar", crate::app_id()))
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_startup(|_| {
@@ -1742,7 +1742,7 @@ pub fn run_clipboard() -> i32 {
     use crate::modules::clipboard::{storage, transforms};
 
     let app = adw::Application::builder()
-        .application_id(&format!("{APP_ID}.Clipboard"))
+        .application_id(&format!("{}.Clipboard", crate::app_id()))
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_startup(|_| apply_style());
@@ -2034,7 +2034,7 @@ pub fn run_clipboard() -> i32 {
 }
 
 pub fn run_notifications() -> i32 {
-    let app = adw::Application::builder().application_id(&format!("{APP_ID}.Notifications")).build();
+    let app = adw::Application::builder().application_id(&format!("{}.Notifications", crate::app_id())).build();
     app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
         let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::None).css_classes(["boxed-list"]).build();
@@ -2065,7 +2065,7 @@ pub fn run_notifications() -> i32 {
 }
 
 pub fn run_fancyzones() -> i32 {
-    let app = adw::Application::builder().application_id(&format!("{APP_ID}.FancyZones")).build();
+    let app = adw::Application::builder().application_id(&format!("{}.FancyZones", crate::app_id())).build();
     app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
         let group = adw::PreferencesGroup::builder().title("FancyZones Layouts").description("Select a preset to save in config.toml").build();
@@ -2092,7 +2092,7 @@ pub fn run_fancyzones() -> i32 {
 }
 
 pub fn run_shortcut_guide() -> i32 {
-    let app = adw::Application::builder().application_id(&format!("{APP_ID}.ShortcutGuide")).build();
+    let app = adw::Application::builder().application_id(&format!("{}.ShortcutGuide", crate::app_id())).build();
     app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
         let group = adw::PreferencesGroup::builder().title("Knobu Shortcuts").build();
@@ -2123,7 +2123,7 @@ pub fn run_shortcut_guide() -> i32 {
 }
 
 pub fn run_cleaning_mode() -> i32 {
-    let app = adw::Application::builder().application_id(&format!("{APP_ID}.CleaningMode")).build();
+    let app = adw::Application::builder().application_id(&format!("{}.CleaningMode", crate::app_id())).build();
     app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
         let label = gtk4::Label::builder().label("Cleaning Mode\n\nWipe your keyboard and screen safely.\nClick Exit when finished.").justify(gtk4::Justification::Center).css_classes(["title-2"]).build();
@@ -2140,7 +2140,7 @@ pub fn run_cleaning_mode() -> i32 {
 }
 
 pub fn run_quick_accent() -> i32 {
-    let app = adw::Application::builder().application_id(&format!("{APP_ID}.QuickAccent")).build();
+    let app = adw::Application::builder().application_id(&format!("{}.QuickAccent", crate::app_id())).build();
     app.connect_startup(|_| apply_style());
     app.connect_activate(|app| {
         let group = adw::PreferencesGroup::builder().title("Quick Accent").build();
@@ -2164,7 +2164,7 @@ fn run_screenshot_overlay(app_id_suffix: &str, title: &str) -> i32 {
         eprintln!("Screen capture failed (requires grim on Wayland).");
         return 1;
     }
-    let app = adw::Application::builder().application_id(&format!("{APP_ID}.{app_id_suffix}")).build();
+    let app = adw::Application::builder().application_id(&format!("{}.{app_id_suffix}", crate::app_id())).build();
     app.connect_startup(|_| apply_style());
     let img_path = tmp.clone();
     let title_s = title.to_string();

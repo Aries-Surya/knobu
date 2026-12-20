@@ -97,7 +97,7 @@ fn set_awake(mode: &str, minutes: u64) {
 
 impl Tray for KnobuTray {
     fn id(&self) -> String {
-        format!("{APP_ID}.Tray")
+        format!("{}.Tray", crate::app_id())
     }
 
     fn icon_name(&self) -> String {

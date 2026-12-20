@@ -10,23 +10,42 @@ use crate::config::home_dir;
 pub const UNIT: &str = "knobu.service";
 pub const PACKAGED_UNIT: &str = "/usr/lib/systemd/user/knobu.service";
 
+pub fn unit_name() -> &'static str {
+    if crate::is_beta() {
+        "knobu-beta.service"
+    } else {
+        UNIT
+    }
+}
+
 pub fn unit_path() -> PathBuf {
     home_dir()
         .join(".config")
         .join("systemd")
         .join("user")
-        .join(UNIT)
+        .join(unit_name())
 }
 
 pub fn render_unit(exe_path: &Path) -> String {
+    let beta = crate::is_beta();
+    let desc = if beta {
+        "Knobu Beta background service"
+    } else {
+        "Knobu background service"
+    };
+    let env_line = if beta {
+        "Environment=KNOBU_PROFILE=beta\n"
+    } else {
+        ""
+    };
     format!(
         "[Unit]\n\
-         Description=Knobu background service\n\
+         Description={desc}\n\
          After=graphical-session.target\n\
          PartOf=graphical-session.target\n\
          \n\
          [Service]\n\
-         ExecStart={} daemon\n\
+         {env_line}ExecStart={} daemon\n\
          ExecReload=/bin/kill -HUP $MAINPID\n\
          Restart=on-failure\n\
          RestartSec=3\n\
@@ -42,10 +61,10 @@ fn systemctl(args: &[&str]) -> std::io::Result<std::process::Output> {
 }
 
 pub fn install_unit() {
-    if Path::new(PACKAGED_UNIT).exists() {
+    if !crate::is_beta() && Path::new(PACKAGED_UNIT).exists() {
         return;
     }
-    let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("knobu"));
+    let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from(crate::profile_name()));
     let content = render_unit(&exe);
     let path = unit_path();
     let existing = fs::read_to_string(&path).ok();
@@ -59,40 +78,41 @@ pub fn install_unit() {
 }
 
 pub fn uninstall_unit() {
-    let _ = systemctl(&["disable", "--now", UNIT]);
+    let unit = unit_name();
+    let _ = systemctl(&["disable", "--now", unit]);
     let _ = fs::remove_file(unit_path());
     let _ = systemctl(&["daemon-reload"]);
 }
 
 pub fn is_active() -> bool {
-    systemctl(&["is-active", UNIT])
+    systemctl(&["is-active", unit_name()])
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "active")
         .unwrap_or(false)
 }
 
 pub fn is_enabled() -> bool {
-    systemctl(&["is-enabled", UNIT])
+    systemctl(&["is-enabled", unit_name()])
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "enabled")
         .unwrap_or(false)
 }
 
 pub fn start() {
     install_unit();
-    let _ = systemctl(&["start", UNIT]);
+    let _ = systemctl(&["start", unit_name()]);
 }
 
 pub fn stop() {
-    let _ = systemctl(&["stop", UNIT]);
+    let _ = systemctl(&["stop", unit_name()]);
 }
 
 pub fn set_autostart(enabled: bool) {
     install_unit();
-    let _ = systemctl(&[if enabled { "enable" } else { "disable" }, UNIT]);
+    let _ = systemctl(&[if enabled { "enable" } else { "disable" }, unit_name()]);
 }
 
 pub fn reload() {
     if is_active() {
-        let _ = systemctl(&["reload", UNIT]);
+        let _ = systemctl(&["reload", unit_name()]);
     }
 }
 

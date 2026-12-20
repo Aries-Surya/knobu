@@ -29,7 +29,7 @@ fn default_profile() -> String {
 }
 
 pub fn profiles_path() -> PathBuf {
-    home_dir().join(".config").join("knobu").join("env_profiles.json")
+    home_dir().join(".config").join(crate::profile_name()).join("env_profiles.json")
 }
 
 pub fn env_d_path() -> PathBuf {

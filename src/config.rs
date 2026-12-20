@@ -18,7 +18,7 @@ pub fn config_path() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".config"));
-    base.join("knobu").join("config.toml")
+    base.join(crate::profile_name()).join("config.toml")
 }
 
 pub fn home_dir() -> PathBuf {
@@ -32,7 +32,7 @@ pub fn data_dir() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".local").join("share"));
-    base.join("knobu")
+    base.join(crate::profile_name())
 }
 
 pub fn load(path: Option<&Path>) -> ConfigData {
