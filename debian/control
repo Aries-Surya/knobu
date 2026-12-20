@@ -3,9 +3,13 @@ Section: utils
 Priority: optional
 Maintainer: Surya Prakash <suryaprakash.g.official@gmail.com>
 Build-Depends: debhelper-compat (= 13),
-               pkg-config,
-               libgtk-4-dev,
-               libadwaita-1-dev,
+               dh-sequence-python3,
+               pybuild-plugin-pyproject,
+               python3-all,
+               python3-setuptools,
+               python3-evdev,
+               python3-gi,
+               python3-gi-cairo,
 Standards-Version: 4.7.0
 Homepage: https://github.com/Aries-Surya/knobu
 Vcs-Browser: https://github.com/Aries-Surya/knobu
@@ -13,33 +17,40 @@ Vcs-Git: https://github.com/Aries-Surya/knobu.git
 Rules-Requires-Root: no
 
 Package: knobu
-Architecture: any
-Depends: ${shlibs:Depends},
+Architecture: all
+Depends: ${python3:Depends},
          ${misc:Depends},
+         python3-evdev,
+         python3-gi,
+         python3-gi-cairo,
+         gir1.2-gtk-4.0,
+         gir1.2-adw-1 (>= 1.5),
          wireplumber | pulseaudio-utils,
          xclip,
          systemd,
 Recommends: tesseract-ocr,
-            wl-clipboard,
-            grim,
-            curl,
-            openssl,
-Suggests: ffmpeg,
-Description: PowerToys-style utilities for Ubuntu (native Rust binary)
+Suggests: spectacle, ffmpeg,
+Description: PowerToys-style utilities for Ubuntu
  Knobu adds small power tools to the desktop, each one a module that can be
  switched on or off in the Knobu settings app:
  .
-  * Command Bar: floating launcher (Alt+Space), calculator, unit converter,
-    and emoji picker.
-  * Clipboard History: floating searchable clipboard palette (Super+V), URL
-    tracking parameter sanitization, and bundled SQLite storage.
+  * Command Bar: floating launcher (Alt+Space), app search, calculator, unit
+    and currency converter, emoji picker, window switcher, and OS shortcut override.
+  * Clipboard History: floating searchable clipboard palette (Super+V), image
+    clip thumbnails, URL tracking parameter sanitization, and SQLite storage.
   * Touchpad Gestures: slide three fingers to change the volume, tap to mute
-    or to play and pause media (native evdev).
-  * Keyboard Manager: text snippets, quit protection, and key chatter debounce.
-  * Awake: keep the computer awake without changing power settings.
-  * Color Picker, Text Extractor (OCR), Screen Ruler, ZoomIt, FancyZones,
-    System Monitor, DevOps Diagnostics, Automations, and System Tray (ksni).
+    or to play and pause media.
+  * Keyboard Manager: remap keys and shortcuts, expand text snippets, prevent
+    accidental window close (Ctrl+Q/W), and filter key chatter.
+  * Mouse Utilities: invert mouse wheel scroll independently of touchpad, adjust
+    scroll speed multipliers, and filter worn microswitch click bounce.
+  * Awake: keep the computer and screen awake without changing power
+    settings.
+  * Color Picker: pick a colour from anywhere on screen and copy it as HEX,
+    RGB or HSL.
+  * Text Extractor: select an area of the screen and copy the text in it.
  .
- Reading the touchpad and keyboards requires membership of the "input" group.
- The package installs a udev rule that lets members of that group create
- virtual keyboards.
+ Fully supported on Kubuntu (KDE Plasma 6); Ubuntu (GNOME) support is in
+ beta. Reading the touchpad and keyboards requires membership of the "input"
+ group. The package installs a udev rule that lets members of that group
+ create virtual keyboards, which Keyboard Manager needs.

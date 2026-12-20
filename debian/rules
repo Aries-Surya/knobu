@@ -1,21 +1,19 @@
 #!/usr/bin/make -f
 
-export CARGO_HOME ?= $(HOME)/.cargo
-export PATH := $(CARGO_HOME)/bin:$(PATH)
+export PYBUILD_NAME=knobu
 
 %:
-	dh $@
+	dh $@ --buildsystem=pybuild
 
-override_dh_auto_build:
-	cargo build --release --locked
-
+# The tests live outside the package, so run them from the source tree.
 override_dh_auto_test:
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
-	cargo test --locked
+	PYTHONPATH=$(CURDIR)/src python3 -m unittest discover -s tests -v
 endif
 
-override_dh_auto_install:
-	install -Dm755 target/release/knobu debian/knobu/usr/bin/knobu
+# The license is already in /usr/share/doc/knobu/copyright.
+execute_after_dh_auto_install:
+	rm -rf debian/knobu/usr/lib/python3*/dist-packages/knobu-*.dist-info/licenses
 
 # Ship the user unit but never enable it for everyone: each user turns Knobu on
 # in the app (or with `knobu enable`).
