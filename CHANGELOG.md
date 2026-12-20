@@ -5,18 +5,6 @@ All notable changes to Knobu will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.8.0](https://github.com/Aries-Surya/knobu/compare/v0.7.0...v0.8.0) (2026-12-19)
-
-
-### Features
-
-* **rust:** add pure-Rust evdev device discovery and TouchpadModule loop ([66442b1](https://github.com/Aries-Surya/knobu/commit/66442b19e536bd37432c96d984eb9b2a45925f3a))
-* **rust:** add pure-Rust ksni 0.3 (zbus) system tray provider ([bb6a8ed](https://github.com/Aries-Surya/knobu/commit/bb6a8ed134ef84e498e1cc9bfea7b04f62191658))
-* **rust:** phased rewrite core, modules, CLI, and GTK4/Libadwaita UI ([aa9e888](https://github.com/Aries-Surya/knobu/commit/aa9e88859c19523ceb03fd94041e0d2f1c218433))
-* **rust:** wire paste-plain, always-on-top, and snap CLI commands ([48e2321](https://github.com/Aries-Surya/knobu/commit/48e232143431f959334878c889bb49a66b0c2720))
-* **rust:** wire pick-color, extract-text, find-mouse, and SysmonModule daemon ([951e4fa](https://github.com/Aries-Surya/knobu/commit/951e4fa4f5646a39d6722688722c829792e71780))
-* **rust:** wire restore-os-shortcuts, gist-sync push/pull, screen-ruler, zoomit ([9f61570](https://github.com/Aries-Surya/knobu/commit/9f6157030caa114c9cf149d7a0c8fb589e684e5a))
-
 ## [0.7.0](https://github.com/Aries-Surya/knobu/compare/v0.6.0...v0.7.0) (2026-12-15)
 
 

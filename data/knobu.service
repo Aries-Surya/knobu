@@ -11,6 +11,7 @@ ExecStart=/usr/bin/knobu daemon
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3
+Environment=PYTHONUNBUFFERED=1
 
 [Install]
 WantedBy=graphical-session.target
