@@ -374,29 +374,40 @@ def keyboard_page(store: SettingsStore, _navigate) -> Gtk.Widget:
     snip_add_row.add_suffix(add_snip_btn)
     snip_group.add(snip_add_row)
 
+    snip_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+    snip_scroll = Gtk.ScrolledWindow(
+        hscrollbar_policy=Gtk.PolicyType.NEVER,
+        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        max_content_height=300,
+        min_content_height=140,
+        propagate_natural_height=True,
+        margin_top=8,
+        child=snip_list,
+    )
+    snip_group.add(snip_scroll)
     snip_rows: list[Gtk.Widget] = []
 
     def rebuild_snippets():
         for r in snip_rows:
-            snip_group.remove(r)
+            snip_list.remove(r)
         snip_rows.clear()
         snippets = store.get(mid, "snippets")
         if not snippets:
-            row = Adw.ActionRow(title="No snippets defined",
+            row = Adw.ActionRow(use_markup=False, title="No snippets defined",
                                 subtitle="Type a snippet above like ';email -> you@domain.com'")
             snip_rows.append(row)
-            snip_group.add(row)
+            snip_list.append(row)
             return
 
         for item in snippets:
             trig, _, rep = item.partition("->")
-            row = Adw.ActionRow(title=trig.strip(), subtitle=rep.strip())
+            row = Adw.ActionRow(use_markup=False, title=trig.strip(), subtitle=rep.strip())
             del_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Remove",
                                  css_classes=["flat", "circular"], valign=Gtk.Align.CENTER)
             del_btn.connect("clicked", lambda _b, s=item: remove_snippet(s))
             row.add_suffix(del_btn)
             snip_rows.append(row)
-            snip_group.add(row)
+            snip_list.append(row)
 
     def remove_snippet(item: str):
         store.set(mid, "snippets", [s for s in store.get(mid, "snippets") if s != item])
@@ -2406,42 +2417,11 @@ def windows_page(store: SettingsStore, _navigate) -> Gtk.Widget:
 
 
 def sysmon_page(store: SettingsStore, _navigate) -> Gtk.Widget:
+    from knobu.ui.sysmon_view import build_sysmon_dashboard
+
     mid = SystemMonitorModule.id
     page = ModulePage(store, SystemMonitorModule)
-
-    live_group = Adw.PreferencesGroup(
-        title="Live Hardware Metrics",
-        description="Real-time CPU, per-core load, memory pressure, thermal sensors, and network throughput.",
-    )
-    cpu_row = Adw.ActionRow(use_markup=False, title="CPU Load", subtitle="Measuring...")
-    mem_row = Adw.ActionRow(use_markup=False, title="Memory Usage", subtitle="Measuring...")
-    temp_row = Adw.ActionRow(use_markup=False, title="Thermal Peak", subtitle="Measuring...")
-    net_row = Adw.ActionRow(use_markup=False, title="Network Throughput", subtitle="Measuring...")
-    bat_row = Adw.ActionRow(use_markup=False, title="Power and Battery", subtitle="Measuring...")
-
-    def refresh_metrics(*_args) -> None:
-        def worker():
-            m = collect_metrics(sample_sec=0.15)
-            cores_str = " ".join(f"{c:.0f}%" for c in m.per_core[:8])
-            GLib.idle_add(lambda: (
-                cpu_row.set_subtitle(f"{m.cpu_percent:.1f}% (Cores: {cores_str})"),
-                mem_row.set_subtitle(f"{m.mem_used_gb:.2f} / {m.mem_total_gb:.2f} GB ({m.mem_percent:.1f}%)"),
-                temp_row.set_subtitle(f"{m.max_temp_c:.1f} °C"),
-                net_row.set_subtitle(f"Down: {m.net_rx_kbps:.1f} KB/s · Up: {m.net_tx_kbps:.1f} KB/s"),
-                bat_row.set_subtitle(f"{m.battery_percent}% ({'AC Connected' if m.ac_online else 'Discharging'})"),
-                False,
-            )[-1])
-        threading.Thread(target=worker, daemon=True).start()
-
-    ref_row = Adw.ActionRow(use_markup=False, title="Sample Hardware", subtitle="Re-poll live CPU, RAM, and sensors")
-    ref_b = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"])
-    ref_b.connect("clicked", refresh_metrics)
-    ref_row.add_suffix(ref_b)
-
-    for r in (cpu_row, mem_row, temp_row, net_row, bat_row, ref_row):
-        live_group.add(r)
-    refresh_metrics()
-    page.add(live_group)
+    page.add_header(build_sysmon_dashboard(page))
 
     alert_group = Adw.PreferencesGroup(
         title="Health Alerts and Tray Metrics",

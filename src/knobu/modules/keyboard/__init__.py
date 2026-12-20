@@ -66,10 +66,13 @@ class KeyboardProcessor:
             if self.expander and not ctrl_held and not ("alt" in mods or "super" in mods):
                 suppress_snip, snip_events = self.expander.process(code, value, shift_held)
                 if suppress_snip:
+                    has_paste = any(c == e.KEY_LEFTCTRL and v == 1 for c, v in snip_events)
                     for c, v in snip_events:
+                        if has_paste and c == e.KEY_LEFTCTRL and v == 1:
+                            time.sleep(0.04)  # let wl-copy/xclip claim clipboard before Ctrl+V
                         ui.write(e.EV_KEY, c, v)
                         ui.syn()
-                        time.sleep(0.002)
+                        time.sleep(0.004)
                     continue
 
             ui.write(e.EV_KEY, code, value)

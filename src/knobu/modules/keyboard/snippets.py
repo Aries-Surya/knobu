@@ -9,8 +9,6 @@ from __future__ import annotations
 import datetime
 from evdev import ecodes as e
 
-from knobu.system import clipboard
-
 CHAR_TO_KEY: dict[str, tuple[int, bool]] = {
     "a": (e.KEY_A, False), "b": (e.KEY_B, False), "c": (e.KEY_C, False),
     "d": (e.KEY_D, False), "e": (e.KEY_E, False), "f": (e.KEY_F, False),
@@ -146,9 +144,9 @@ class TextExpander:
 
         buf_str = "".join(self._buffer)
 
-        # Check for matching trigger
+        # Check for matching trigger (longest first to avoid short suffix shadowing)
         matched_trigger = None
-        for trig in self.snippets:
+        for trig in sorted(self.snippets, key=len, reverse=True):
             if buf_str.endswith(trig):
                 matched_trigger = trig
                 break
@@ -161,12 +159,15 @@ class TextExpander:
         expansion = expand_variables(self.snippets[matched_trigger], now)
         self._buffer.clear()
 
-        # Erase the trigger: (len - 1) backspaces needed if last key was suppressed,
-        # but to guarantee clean deletion on screen, we erase the trigger characters that were typed.
-        # Since the current key event is suppressed (suppress=True), only len(trigger)-1 characters
-        # are currently on screen!
+        # Erase the trigger characters already on screen (last key is suppressed)
         backspace_count = len(matched_trigger) - 1
         out: list[tuple[int, int]] = []
+
+        # Release Shift if the trigger ended on a shifted character (e.g. ':')
+        # so emitted backspaces and expansion chars aren't forced uppercase.
+        if shift_held:
+            out.append((e.KEY_LEFTSHIFT, 0))
+            out.append((e.KEY_RIGHTSHIFT, 0))
 
         for _ in range(backspace_count):
             out.append((e.KEY_BACKSPACE, 1))
@@ -175,7 +176,8 @@ class TextExpander:
         # Check if expansion contains characters outside standard keycode map
         has_unicode = any(c not in CHAR_TO_KEY for c in expansion)
         if has_unicode:
-            # Clipboard paste for unicode/emojis
+            # Lazy import avoids circular import when snippets module is imported standalone
+            from knobu.system import clipboard
             clipboard.set_clipboard(expansion)
             out.append((e.KEY_LEFTCTRL, 1))
             out.append((e.KEY_V, 1))
