@@ -5,6 +5,16 @@ All notable changes to Knobu will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1](https://github.com/Aries-Surya/knobu/compare/v0.8.0...v0.8.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* revert Rust rewrite (v0.8.0) back to working Python v0.7.0 ([6708b0a](https://github.com/Aries-Surya/knobu/commit/6708b0a4f8d53c47c53d9740459b00a7c099b5c2))
+* revert Rust rewrite (v0.8.0) back to working Python v0.7.0 ([8ac7b13](https://github.com/Aries-Surya/knobu/commit/8ac7b13240446cdfa886833cce60c292e80abed1))
+* trigger v0.8.1 release for restored Python codebase ([72d4404](https://github.com/Aries-Surya/knobu/commit/72d44044fdbdb9e8bd4e8d18ddde9cde31298b49))
+* trigger v0.8.1 release for restored Python codebase ([5a7b9c0](https://github.com/Aries-Surya/knobu/commit/5a7b9c085f11a8339a5302ea26145d351cafac18))
+
 ## [0.8.0](https://github.com/Aries-Surya/knobu/compare/v0.7.0...v0.8.0) (2026-12-20)
 
 
